@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createAgentCoordinator } from "../core/coordinator.ts";
 import { RealtimeEventBus } from "../core/eventBus.ts";
-import { resolveHomeDir, writeRuntimeInfo } from "../core/workspace.ts";
+import { LocalSecretStore } from "../core/secrets.ts";
+import {
+  readRuntimeInfo,
+  removeRuntimeInfo,
+  resolveHomeDir,
+  writeRuntimeInfo,
+} from "../core/workspace.ts";
 import { RaftLiteStore } from "../db/store.ts";
 import { createOarEngineHost } from "../engine/oarHost.ts";
 import { createApp, type AppDeps } from "../server/app.ts";
@@ -30,6 +36,8 @@ const CLI_SUBCOMMANDS = new Set([
   "search",
 ]);
 
+const LOOPBACK_BIND_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+
 function openBrowser(url: string): void {
   const cmd =
     process.platform === "darwin"
@@ -50,6 +58,7 @@ function parseStartFlags(args: string[]) {
   let port = Number(process.env.RAFTLITE_PORT || 7420);
   let host = "127.0.0.1";
   let noOpen = false;
+  let allowLan = false;
   let stopOnStdinClose = false;
   let homeOverride: string | undefined;
 
@@ -61,15 +70,21 @@ function parseStartFlags(args: string[]) {
       port = Number(arg.slice("--port=".length));
     } else if (arg === "--host" && args[i + 1]) {
       host = args[++i]!;
+    } else if (arg?.startsWith("--host=")) {
+      host = arg.slice("--host=".length);
+    } else if (arg === "--allow-lan") {
+      allowLan = true;
     } else if (arg === "--no-open") {
       noOpen = true;
     } else if (arg === "--stop-on-stdin-close") {
       stopOnStdinClose = true;
     } else if (arg === "--home" && args[i + 1]) {
       homeOverride = args[++i];
+    } else if (arg?.startsWith("--home=")) {
+      homeOverride = arg.slice("--home=".length);
     }
   }
-  return { port, host, noOpen, stopOnStdinClose, homeOverride };
+  return { port, host, noOpen, allowLan, stopOnStdinClose, homeOverride };
 }
 
 function isStartFlag(arg: string | undefined): boolean {
@@ -78,16 +93,169 @@ function isStartFlag(arg: string | undefined): boolean {
     arg === "--port" ||
     arg.startsWith("--port=") ||
     arg === "--host" ||
+    arg.startsWith("--host=") ||
+    arg === "--allow-lan" ||
     arg === "--no-open" ||
     arg === "--stop-on-stdin-close" ||
-    arg === "--home"
+    arg === "--home" ||
+    arg.startsWith("--home=")
   );
 }
 
-async function startServer(args: string[]): Promise<void> {
-  const { port, host, noOpen, stopOnStdinClose, homeOverride } = parseStartFlags(args);
+async function probeRunningInstance(url: string): Promise<{ ok: boolean; pid?: number }> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 800);
+    const res = await fetch(`${url.replace(/\/+$/, "")}/api/health`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { ok: false };
+    const body = (await res.json()) as { ok?: boolean; pid?: number };
+    return { ok: Boolean(body?.ok), pid: body?.pid };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function stopServer(args: string[]): Promise<number> {
+  const { homeOverride } = parseStartFlags(args);
   const homeDir = resolveHomeDir(homeOverride);
+  const runtime = readRuntimeInfo(homeDir);
+  if (!runtime || !runtime.pid) {
+    console.log("当前未检测到正在运行的 raft-lite 本地服务。");
+    return 0;
+  }
+
+  let alive = false;
+  try {
+    process.kill(runtime.pid, 0);
+    alive = true;
+  } catch {
+    alive = false;
+  }
+
+  if (!alive) {
+    removeRuntimeInfo(homeDir);
+    console.log("已清理陈旧的运行状态记录（服务未在运行）。");
+    return 0;
+  }
+
+  try {
+    process.kill(runtime.pid, "SIGTERM");
+  } catch (err) {
+    console.error(`无法停止进程 (pid ${runtime.pid}): ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+
+  const deadline = Date.now() + 3500;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 120));
+    try {
+      process.kill(runtime.pid, 0);
+    } catch {
+      removeRuntimeInfo(homeDir);
+      console.log(`raft-lite 本地服务已优雅停止 (pid ${runtime.pid})。`);
+      return 0;
+    }
+  }
+
+  removeRuntimeInfo(homeDir);
+  console.log(`已向 raft-lite 发送停止信号 (pid ${runtime.pid})。`);
+  return 0;
+}
+
+async function runDoctor(args: string[]): Promise<number> {
+  const json = args.includes("--json");
+  const { homeOverride } = parseStartFlags(args);
+  const homeDir = resolveHomeDir(homeOverride);
+  const runtime = readRuntimeInfo(homeDir);
+  const health = runtime?.url ? await probeRunningInstance(runtime.url) : { ok: false };
+  const engineHost = createOarEngineHost({ homeDir });
+  const engines = await engineHost.listEngines(true);
+  const ready = engines.filter((e) => e.available && e.authenticated);
+  const installed = engines.filter((e) => e.available);
+
+  const checkPerm = (p: string): string => {
+    if (!existsSync(p)) return "absent";
+    return `0${(statSync(p).mode & 0o777).toString(8)}`;
+  };
+
+  const report = {
+    nodeVersion: process.version,
+    homeDir,
+    permissions: {
+      homeDir: checkPerm(homeDir),
+      db: checkPerm(join(homeDir, "raftlite.db")),
+      runtimeJson: checkPerm(join(homeDir, "runtime.json")),
+      secretsJson: checkPerm(join(homeDir, "secrets.json")),
+    },
+    daemon: {
+      running: health.ok,
+      url: health.ok ? runtime?.url ?? null : null,
+      pid: health.pid ?? null,
+    },
+    engines: {
+      readyCount: ready.length,
+      installedCount: installed.length,
+      readyIds: ready.map((e) => e.id),
+      installedIds: installed.map((e) => e.id),
+    },
+  };
+
+  if (json) {
+    console.log(JSON.stringify(report, null, 2));
+    return 0;
+  }
+
+  console.log("raft-lite 本机健康与安全自检 (Doctor)");
+  console.log(`  Node.js      : ${report.nodeVersion} (内置 node:sqlite 已启用)`);
+  console.log(`  数据目录     : ${report.homeDir} (mode ${report.permissions.homeDir})`);
+  console.log(
+    `  凭证文件权限 : db=${report.permissions.db} runtime=${report.permissions.runtimeJson} secrets=${report.permissions.secretsJson}`,
+  );
+  console.log(
+    `  本地守护进程 : ${
+      report.daemon.running
+        ? `运行中 (${report.daemon.url}, pid ${report.daemon.pid})`
+        : "未启动（运行 raftlite start 启动）"
+    }`,
+  );
+  console.log(
+    `  本地引擎就绪 : ${report.engines.readyCount}/${engines.length} (${
+      report.engines.readyIds.join(", ") || "none"
+    })`,
+  );
+  return 0;
+}
+
+async function startServer(args: string[]): Promise<void> {
+  const { port, host, noOpen, allowLan, stopOnStdinClose, homeOverride } = parseStartFlags(args);
+
+  if (!LOOPBACK_BIND_HOSTS.has(host.toLowerCase()) && !allowLan) {
+    console.error(
+      `安全拦截：默认禁止绑定非本机回环地址 "${host}"，以防局域网未授权访问本地代码与密钥。`,
+    );
+    console.error(`提示：保持默认 127.0.0.1 即可；若确需局域网访问请显式传入 --allow-lan。`);
+    process.exit(1);
+  }
+
+  const homeDir = resolveHomeDir(homeOverride);
+  const candidateUrl = `http://${host === "0.0.0.0" ? "127.0.0.1" : host}:${port}`;
+  const existingRuntime = readRuntimeInfo(homeDir);
+  const probeUrl = existingRuntime?.url || candidateUrl;
+  const alreadyRunning = await probeRunningInstance(probeUrl);
+  if (alreadyRunning.ok && probeUrl.endsWith(`:${port}`)) {
+    console.log(`raft-lite 已在运行: ${probeUrl} (pid ${alreadyRunning.pid})`);
+    if (!noOpen) {
+      openBrowser(probeUrl);
+    }
+    return;
+  }
+
   const store = new RaftLiteStore(homeDir);
+  const secretStore = new LocalSecretStore(homeDir);
+  const uiSessionSecret = secretStore.getOrCreateUiSessionSecret();
   const eventBus = new RealtimeEventBus();
   const engineHost = createOarEngineHost({ homeDir });
   const ownerToken = `sk_owner_${randomBytes(24).toString("hex")}`;
@@ -101,7 +269,7 @@ async function startServer(args: string[]): Promise<void> {
   ];
   const staticDir = candidateWebDirs.find((d) => existsSync(join(d, "index.html")));
 
-  let boundUrl = `http://${host}:${port}`;
+  let boundUrl = candidateUrl;
   const coordinator = createAgentCoordinator({
     store,
     engineHost,
@@ -125,6 +293,8 @@ async function startServer(args: string[]): Promise<void> {
     eventBus,
     staticDir,
     ownerToken,
+    uiSessionSecret,
+    allowLan,
   } satisfies AppDeps);
 
   const server = serve(
@@ -134,7 +304,8 @@ async function startServer(args: string[]): Promise<void> {
       port,
     },
     (info) => {
-      boundUrl = `http://${host}:${info.port}`;
+      const displayHost = host === "0.0.0.0" ? "127.0.0.1" : host;
+      boundUrl = `http://${displayHost}:${info.port}`;
       writeRuntimeInfo(homeDir, {
         url: boundUrl,
         ownerToken,
@@ -155,6 +326,7 @@ async function startServer(args: string[]): Promise<void> {
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    removeRuntimeInfo(homeDir, process.pid);
     await coordinator.shutdown();
     server.close();
     store.close();
@@ -176,6 +348,16 @@ async function main(): Promise<void> {
   const cmd = argv[0];
   const firstNonFlag = argv.find((a) => !a.startsWith("-"));
 
+  if (cmd === "stop") {
+    const code = await stopServer(argv.slice(1));
+    process.exit(code);
+  }
+
+  if (cmd === "doctor") {
+    const code = await runDoctor(argv.slice(1));
+    process.exit(code);
+  }
+
   if (cmd && CLI_SUBCOMMANDS.has(cmd)) {
     const code = await runAgentCli(argv, process.env);
     process.exit(code);
@@ -186,7 +368,10 @@ async function main(): Promise<void> {
     process.exit(code);
   }
 
-  if (process.env.RAFTLITE_TOKEN && (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help")) {
+  if (
+    (process.env.RAFTLITE_TOKEN || process.env.RAFTLITE_AGENT_AUTH_FILE) &&
+    (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help")
+  ) {
     const code = await runAgentCli(argv, process.env);
     process.exit(code);
   }
@@ -200,10 +385,12 @@ async function main(): Promise<void> {
   if (cmd === "--help" || cmd === "-h" || cmd === "help") {
     console.log(
       [
-        "raft-lite — 超轻量本地多 Agent 频道协作工作台",
+        "raft-lite — 极致轻量化 · 本地数据安全的 AI-Native 多 Agent 协作工作台",
         "",
-        "启动服务:",
+        "守护进程生命周期:",
         "  raftlite [start] [--port 7420] [--no-open] [--home ~/.raftlite]",
+        "  raftlite stop    [--home ~/.raftlite]",
+        "  raftlite doctor  [--json]",
         "",
         "AI-Native 管理与协作 CLI (自动读取 ~/.raftlite/runtime.json，所有命令支持 --json):",
         "  raftlite overview | status",

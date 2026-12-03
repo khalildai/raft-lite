@@ -13,6 +13,7 @@ import type {
 import { AgentsView } from "./components/AgentsView.tsx";
 import { ChannelFormView } from "./components/ChannelFormView.tsx";
 import { ChannelView } from "./components/ChannelView.tsx";
+import { CommandPalette } from "./components/CommandPalette.tsx";
 import { EnginesView } from "./components/EnginesView.tsx";
 import { CloseIcon } from "./components/Icons.tsx";
 import { OnboardingView } from "./components/OnboardingView.tsx";
@@ -44,12 +45,25 @@ export function App() {
   const [activeNav, setActiveNav] = useState<ActiveNav>({ kind: "onboarding" });
   const [initialAgentEngineId, setInitialAgentEngineId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   const [sseConnected, setSseConnected] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   const activeNavRef = useRef(activeNav);
   activeNavRef.current = activeNav;
+
+  // Global ⌘K / Ctrl+K keyboard shortcut for CommandPalette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const upsertMessageState = useCallback((msg: MessageRecord) => {
     setMessagesByChannel((prev) => {
@@ -150,22 +164,30 @@ export function App() {
     );
   }, []);
 
-  const loadAllChannelTasks = useCallback(async (chs: ChannelRecord[]) => {
-    const settled = await Promise.allSettled(
-      chs.map(async (ch) => ({
-        channelId: ch.id,
-        tasks: await api.listTasks(ch.id),
-      })),
-    );
-    setTasksByChannel((prev) => {
-      const next = { ...prev };
-      for (const item of settled) {
-        if (item.status === "fulfilled") {
-          next[item.value.channelId] = [...item.value.tasks].sort((a, b) => b.number - a.number);
-        }
+  const resyncWorkspace = useCallback(async () => {
+    try {
+      const data = await api.bootstrap();
+      setChannels(data.channels);
+      setAgents(data.agents);
+      setEngines(data.engines);
+      const cur = activeNavRef.current;
+      if (cur.kind === "channel") {
+        const [msgs, tks] = await Promise.all([
+          api.listMessages(cur.channelId, 100),
+          api.listTasks(cur.channelId),
+        ]);
+        setMessagesByChannel((prev) => ({
+          ...prev,
+          [cur.channelId]: [...msgs].sort((a, b) => a.seq - b.seq),
+        }));
+        setTasksByChannel((prev) => ({
+          ...prev,
+          [cur.channelId]: [...tks].sort((a, b) => b.number - a.number),
+        }));
       }
-      return next;
-    });
+    } catch {
+      // Ignore transient resync failures
+    }
   }, []);
 
   // Initial Bootstrap
@@ -195,10 +217,6 @@ export function App() {
         } else {
           setActiveNav({ kind: "onboarding" });
         }
-
-        if (data.channels.length > 0) {
-          void loadAllChannelTasks(data.channels);
-        }
       } catch (err) {
         if (!cancelled) {
           setGlobalError(err instanceof Error ? err.message : "无法连接到本地 raft-lite 服务");
@@ -213,7 +231,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [loadAllChannelTasks]);
+  }, []);
 
   // Load messages & tasks when switching into a channel
   useEffect(() => {
@@ -282,10 +300,14 @@ export function App() {
     };
   }, [selectedTaskId]);
 
-  // Realtime SSE Stream Subscription
+  // Realtime SSE Stream Subscription (with Last-Event-ID replay & gap resync)
   useEffect(() => {
     const handleEvent = (ev: RealtimeEvent) => {
       switch (ev.type) {
+        case "sync:required": {
+          void resyncWorkspace();
+          break;
+        }
         case "message:created": {
           upsertMessageState(ev.message);
           break;
@@ -373,14 +395,18 @@ export function App() {
     };
 
     return subscribeRealtimeEvents(handleEvent, setSseConnected);
-  }, [upsertAgentState, upsertChannelState, upsertMessageState, upsertTaskState]);
+  }, [resyncWorkspace, upsertAgentState, upsertChannelState, upsertMessageState, upsertTaskState]);
 
-  // Computed task counts per channel for Sidebar
-  const taskCounts = useMemo(() => {
+  // Open task counts ('todo' + 'doing') per channel for Sidebar
+  const openTaskCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const ch of channels) {
       const loaded = tasksByChannel[ch.id];
-      counts[ch.id] = loaded ? loaded.length : ch.taskSeq;
+      if (loaded) {
+        counts[ch.id] = loaded.filter((t) => t.status !== "done").length;
+      } else {
+        counts[ch.id] = ch.openTaskCount ?? 0;
+      }
     }
     return counts;
   }, [channels, tasksByChannel]);
@@ -390,8 +416,8 @@ export function App() {
       const ch = channels.find((c) => c.id === activeNav.channelId);
       if (ch?.workdir) return ch.workdir;
     }
-    return channels.find((c) => c.workdir)?.workdir ?? agents[0]?.workdir ?? "~";
-  }, [activeNav, channels, agents]);
+    return channels.find((c) => !c.isDirect && c.workdir)?.workdir ?? "";
+  }, [activeNav, channels]);
 
   // Action Handlers
   const handleRefreshEngines = async () => {
@@ -446,6 +472,23 @@ export function App() {
 
     upsertAgentState(saved);
     return saved;
+  };
+
+  const handleStopAgent = async (agentId: string) => {
+    try {
+      const updated = await api.stopAgent(agentId);
+      if (updated) {
+        upsertAgentState(updated);
+      } else {
+        setAgents((prev) =>
+          prev.map((a) =>
+            a.id === agentId ? { ...a, status: "idle", activityDetail: null } : a,
+          ),
+        );
+      }
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "停止回合失败");
+    }
   };
 
   const handleResetAgentSession = async (agentId: string) => {
@@ -568,6 +611,10 @@ export function App() {
     }
   };
 
+  const assistantAgent = agents.find((a) => a.isAssistant) ?? null;
+  const assistantChannel =
+    channels.find((c) => c.isDirect || c.name === "assistant") ?? null;
+
   const renderMainPane = () => {
     if (bootstrapping) {
       return (
@@ -603,6 +650,7 @@ export function App() {
             setActiveNav({ kind: "agents", agentId });
           }}
           onSaveAgent={handleSaveAgent}
+          onStopAgent={handleStopAgent}
           onResetSession={handleResetAgentSession}
           onDeleteAgent={handleDeleteAgent}
           onRefreshAgents={handleRefreshAgents}
@@ -654,7 +702,6 @@ export function App() {
     if (activeNav.kind === "channel") {
       const ch = channels.find((c) => c.id === activeNav.channelId);
       if (ch) {
-        const assistantAgent = agents.find((a) => a.isAssistant) ?? null;
         return (
           <ChannelView
             channel={ch}
@@ -666,6 +713,8 @@ export function App() {
             taskLogsLoading={selectedTaskId !== null && taskLogsLoadingId === selectedTaskId}
             onOpenEditChannel={() => setActiveNav({ kind: "edit-channel", channelId: ch.id })}
             onConfigureAssistant={() => setActiveNav({ kind: "onboarding" })}
+            onStopAgent={handleStopAgent}
+            onResetAgentSession={handleResetAgentSession}
             onSelectTask={setSelectedTaskId}
             onSendMessage={(content, taskId) => handleSendMessage(ch.id, content, taskId)}
             onCreateTask={(input) => handleCreateTask(ch.id, input)}
@@ -678,6 +727,12 @@ export function App() {
     return (
       <OnboardingView
         engines={engines}
+        existingAssistant={assistantAgent}
+        onCancel={
+          assistantChannel
+            ? () => setActiveNav({ kind: "channel", channelId: assistantChannel.id })
+            : undefined
+        }
         onSetupAssistant={async (input) => {
           const res = await api.setupAssistant(input);
           upsertAgentState(res.assistant);
@@ -694,9 +749,6 @@ export function App() {
     );
   };
 
-  const assistantAgent = agents.find((a) => a.isAssistant) ?? null;
-  const assistantChannel =
-    channels.find((c) => c.isDirect || c.name === "assistant") ?? null;
   const showSidebar = Boolean(assistantAgent) && activeNav.kind !== "onboarding";
 
   return (
@@ -707,7 +759,7 @@ export function App() {
           agents={agents}
           engines={engines}
           assistantChannelId={assistantChannel?.id ?? null}
-          taskCounts={taskCounts}
+          openTaskCounts={openTaskCounts}
           activeNav={activeNav}
           sseConnected={sseConnected}
           onSelectChannel={(channelId) => {
@@ -727,6 +779,7 @@ export function App() {
             setActiveNav({ kind: "agents", agentId: null });
           }}
           onOpenEngines={() => setActiveNav({ kind: "engines" })}
+          onOpenSearch={() => setPaletteOpen(true)}
         />
       )}
 
@@ -746,6 +799,22 @@ export function App() {
 
         <div className="flex-1 flex min-h-0 min-w-0">{renderMainPane()}</div>
       </div>
+
+      <CommandPalette
+        open={paletteOpen}
+        channels={channels}
+        agents={agents}
+        onClose={() => setPaletteOpen(false)}
+        onJumpChannel={(channelId, taskId) => {
+          setActiveNav({ kind: "channel", channelId });
+          setSelectedTaskId(taskId ?? null);
+        }}
+        onJumpAgent={(agentId) => {
+          setInitialAgentEngineId(null);
+          setActiveNav({ kind: "agents", agentId });
+        }}
+        onJumpEngines={() => setActiveNav({ kind: "engines" })}
+      />
     </div>
   );
 }

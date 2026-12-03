@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -27,6 +27,8 @@ import type {
 
 const SCHEMA_SQL = `
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS agents (
@@ -53,6 +55,13 @@ CREATE TABLE IF NOT EXISTS channels (
 );
 
 CREATE TABLE IF NOT EXISTS channel_agents (
+  channel_id     TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+  agent_id       TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+  last_read_seq  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (channel_id, agent_id)
+);
+
+CREATE TABLE IF NOT EXISTS agent_cursors (
   channel_id     TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
   agent_id       TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
   last_read_seq  INTEGER NOT NULL DEFAULT 0,
@@ -134,10 +143,17 @@ export class RaftLiteStore {
   constructor(homeDir: string, dbFilePath?: string) {
     this.homeDir = homeDir;
     const dbPath = dbFilePath ?? join(homeDir, "raftlite.db");
-    mkdirSync(dirname(dbPath), { recursive: true });
+    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(dbPath);
+    try {
+      chmodSync(dbPath, 0o600);
+    } catch {
+      // Ignore on platforms without POSIX chmod
+    }
     this.db.exec(SCHEMA_SQL);
     this.runMigrations();
+    // Self-heal any zombie 'working' statuses left behind by an unclean process exit
+    this.db.exec("UPDATE agents SET status = 'idle' WHERE status = 'working'");
   }
 
   private runMigrations(): void {
@@ -157,6 +173,12 @@ export class RaftLiteStore {
     if (!channelCols.has("is_direct")) {
       this.db.exec("ALTER TABLE channels ADD COLUMN is_direct INTEGER NOT NULL DEFAULT 0");
     }
+
+    // Backfill decoupled agent_cursors from legacy channel_agents.last_read_seq
+    this.db.exec(
+      `INSERT OR IGNORE INTO agent_cursors (channel_id, agent_id, last_read_seq)
+       SELECT channel_id, agent_id, last_read_seq FROM channel_agents WHERE last_read_seq > 0`,
+    );
 
     // Backfill FTS index if messages already existed prior to FTS creation
     const msgCount = (this.db.prepare("SELECT COUNT(*) AS c FROM messages").get() as { c: number }).c;
@@ -404,15 +426,53 @@ export class RaftLiteStore {
 
   listChannels(): ChannelRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM channels ORDER BY is_direct DESC, created_at ASC")
+      .prepare(
+        `SELECT c.*,
+                (SELECT COUNT(*) FROM tasks t WHERE t.channel_id = c.id AND t.status IN ('todo', 'doing')) AS open_task_count
+         FROM channels c
+         ORDER BY c.is_direct DESC, c.created_at ASC`,
+      )
       .all() as Record<string, unknown>[];
-    return rows.map((r) => this.hydrateChannel(r));
+    if (rows.length === 0) return [];
+
+    const allMembers = this.db
+      .prepare("SELECT channel_id, agent_id FROM channel_agents ORDER BY rowid ASC")
+      .all() as { channel_id: string; agent_id: string }[];
+    const membersByChannel = new Map<string, string[]>();
+    for (const m of allMembers) {
+      let arr = membersByChannel.get(m.channel_id);
+      if (!arr) {
+        arr = [];
+        membersByChannel.set(m.channel_id, arr);
+      }
+      arr.push(m.agent_id);
+    }
+
+    return rows.map((r) => {
+      const id = String(r.id);
+      return {
+        id,
+        name: String(r.name),
+        isDirect: Number(r.is_direct ?? 0) === 1,
+        workdir: r.workdir ? String(r.workdir) : null,
+        taskSeq: Number(r.task_seq),
+        openTaskCount: Number(r.open_task_count ?? 0),
+        agentIds: membersByChannel.get(id) ?? [],
+        createdAt: Number(r.created_at),
+      };
+    });
   }
 
   getChannel(idOrName: string): ChannelRecord | null {
     const clean = idOrName.trim().replace(/^#+/, "");
     const row = this.db
-      .prepare("SELECT * FROM channels WHERE id = ? OR name = ? LIMIT 1")
+      .prepare(
+        `SELECT c.*,
+                (SELECT COUNT(*) FROM tasks t WHERE t.channel_id = c.id AND t.status IN ('todo', 'doing')) AS open_task_count
+         FROM channels c
+         WHERE c.id = ? OR c.name = ?
+         LIMIT 1`,
+      )
       .get(clean, clean.toLowerCase()) as Record<string, unknown> | undefined;
     return row ? this.hydrateChannel(row) : null;
   }
@@ -486,17 +546,19 @@ export class RaftLiteStore {
   setChannelAgents(channelId: string, agentIds: string[]): void {
     const uniqueIds = [...new Set(agentIds)];
     const currentSeq = this.getLatestChannelSeq(channelId);
-    const existingRows = this.db
-      .prepare("SELECT agent_id, last_read_seq FROM channel_agents WHERE channel_id = ?")
-      .all(channelId) as { agent_id: string; last_read_seq: number }[];
-    const cursorMap = new Map(existingRows.map((r) => [r.agent_id, r.last_read_seq]));
 
     this.db.prepare("DELETE FROM channel_agents WHERE channel_id = ?").run(channelId);
-    const insert = this.db.prepare(
+    const insertMember = this.db.prepare(
       "INSERT OR IGNORE INTO channel_agents (channel_id, agent_id, last_read_seq) VALUES (?, ?, ?)",
     );
+    const ensureCursor = this.db.prepare(
+      "INSERT OR IGNORE INTO agent_cursors (channel_id, agent_id, last_read_seq) VALUES (?, ?, ?)",
+    );
     for (const agentId of uniqueIds) {
-      insert.run(channelId, agentId, cursorMap.get(agentId) ?? currentSeq);
+      const existingCursor = this.getAgentReadCursor(channelId, agentId);
+      const initialSeq = existingCursor > 0 ? existingCursor : currentSeq;
+      insertMember.run(channelId, agentId, initialSeq);
+      ensureCursor.run(channelId, agentId, initialSeq);
     }
   }
 
@@ -522,12 +584,23 @@ export class RaftLiteStore {
     const memberRows = this.db
       .prepare("SELECT agent_id FROM channel_agents WHERE channel_id = ? ORDER BY rowid ASC")
       .all(id) as { agent_id: string }[];
+    const openTaskCount =
+      row.open_task_count !== undefined
+        ? Number(row.open_task_count)
+        : Number(
+            (
+              this.db
+                .prepare("SELECT COUNT(*) AS c FROM tasks WHERE channel_id = ? AND status IN ('todo', 'doing')")
+                .get(id) as { c: number }
+            ).c,
+          );
     return {
       id,
       name: String(row.name),
       isDirect: Number(row.is_direct ?? 0) === 1,
       workdir: row.workdir ? String(row.workdir) : null,
       taskSeq: Number(row.task_seq),
+      openTaskCount,
       agentIds: memberRows.map((m) => m.agent_id),
       createdAt: Number(row.created_at),
     };
@@ -544,22 +617,42 @@ export class RaftLiteStore {
     return Number(row?.max_seq ?? 0);
   }
 
+  hasAgentReadCursor(channelId: string, agentId: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 AS ok FROM agent_cursors WHERE channel_id = ? AND agent_id = ? LIMIT 1")
+      .get(channelId, agentId) as { ok: number } | undefined;
+    return Boolean(row);
+  }
+
   getAgentReadCursor(channelId: string, agentId: string): number {
     const row = this.db
+      .prepare("SELECT last_read_seq FROM agent_cursors WHERE channel_id = ? AND agent_id = ?")
+      .get(channelId, agentId) as { last_read_seq: number } | undefined;
+    if (row !== undefined) {
+      return Number(row.last_read_seq ?? 0);
+    }
+    const legacy = this.db
       .prepare("SELECT last_read_seq FROM channel_agents WHERE channel_id = ? AND agent_id = ?")
       .get(channelId, agentId) as { last_read_seq: number } | undefined;
-    return Number(row?.last_read_seq ?? 0);
+    return Number(legacy?.last_read_seq ?? 0);
   }
 
   advanceAgentReadCursor(channelId: string, agentId: string, seq: number): void {
     this.db
       .prepare(
-        `INSERT INTO channel_agents (channel_id, agent_id, last_read_seq)
+        `INSERT INTO agent_cursors (channel_id, agent_id, last_read_seq)
          VALUES (?, ?, ?)
          ON CONFLICT(channel_id, agent_id) DO UPDATE SET
-           last_read_seq = MAX(channel_agents.last_read_seq, excluded.last_read_seq)`,
+           last_read_seq = MAX(agent_cursors.last_read_seq, excluded.last_read_seq)`,
       )
       .run(channelId, agentId, seq);
+    this.db
+      .prepare(
+        `UPDATE channel_agents
+         SET last_read_seq = MAX(last_read_seq, ?)
+         WHERE channel_id = ? AND agent_id = ?`,
+      )
+      .run(seq, channelId, agentId);
   }
 
   getUnseenMessagesForAgent(channelId: string, agentId: string): MessageRecord[] {
@@ -624,7 +717,71 @@ export class RaftLiteStore {
          ) ORDER BY seq ASC`,
       )
       .all(channelId, limit) as Record<string, unknown>[];
-    return rows.map((r) => this.hydrateMessage(r));
+    if (rows.length === 0) return [];
+
+    const agentsById = new Map(this.listAgents(false).map((a) => [a.id, a]));
+    const tasksById = new Map(this.listTasks(channelId).map((t) => [t.id, t]));
+
+    return rows.map((row) => {
+      const senderKind = row.sender_kind as SenderKind;
+      const senderId = String(row.sender_id);
+      let senderName = senderKind === "human" ? "我" : "系统";
+      let senderHandle = senderKind === "human" ? "me" : "system";
+      let senderEngine: string | null = null;
+      if (senderKind === "agent") {
+        const ag = agentsById.get(senderId);
+        if (ag) {
+          senderName = ag.name;
+          senderHandle = ag.handle;
+          senderEngine = ag.engine;
+        } else {
+          senderName = senderId;
+          senderHandle = senderId;
+        }
+      }
+      const taskId = row.task_id ? String(row.task_id) : null;
+      return {
+        seq: Number(row.seq),
+        channelId: String(row.channel_id),
+        senderKind,
+        senderId,
+        senderName,
+        senderHandle,
+        senderEngine,
+        content: String(row.content),
+        taskId,
+        task: taskId ? (tasksById.get(taskId) ?? this.getTaskById(taskId)) : null,
+        hops: Number(row.hops ?? 0),
+        createdAt: Number(row.created_at),
+      };
+    });
+  }
+
+  searchTasks(params: { query: string; channelIds?: string[]; limit?: number }): TaskRecord[] {
+    const q = params.query.trim();
+    if (!q) return [];
+    if (params.channelIds && params.channelIds.length === 0) return [];
+    const limit = Math.min(Math.max(params.limit ?? 15, 1), 50);
+    const channelFilter =
+      params.channelIds && params.channelIds.length > 0
+        ? `AND t.channel_id IN (${params.channelIds.map(() => "?").join(", ")})`
+        : "";
+    const numMatch = /^#?(\d+)$/.exec(q);
+    const numClause = numMatch ? "OR t.number = ?" : "";
+    const numArgs = numMatch ? [Number(numMatch[1])] : [];
+
+    const rows = this.db
+      .prepare(
+        `SELECT t.*, c.name AS channel_name, a.handle AS assignee_handle
+         FROM tasks t
+         JOIN channels c ON c.id = t.channel_id
+         LEFT JOIN agents a ON a.id = t.assignee_id
+         WHERE (t.title LIKE ? ${numClause}) ${channelFilter}
+         ORDER BY CASE t.status WHEN 'doing' THEN 0 WHEN 'todo' THEN 1 ELSE 2 END, t.updated_at DESC
+         LIMIT ?`,
+      )
+      .all(`%${q}%`, ...numArgs, ...(params.channelIds ?? []), limit) as Record<string, unknown>[];
+    return rows.map((r) => this.hydrateTask(r));
   }
 
   searchMessages(params: {

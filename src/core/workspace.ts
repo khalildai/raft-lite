@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 
@@ -38,6 +38,7 @@ function isSubPathOrEqual(candidate: string, targetRoot: string): boolean {
  */
 export function validateSafeWorkdir(
   rawPath: string,
+  raftliteHomeOverride?: string,
 ): { ok: true; path: string } | { ok: false; error: string; hint: string } {
   if (!rawPath || !rawPath.trim()) {
     return {
@@ -56,6 +57,24 @@ export function validateSafeWorkdir(
   }
 
   const home = homedir();
+  const raftHome = resolveHomeDir(raftliteHomeOverride);
+  const sensitiveInternalPaths = [
+    join(raftHome, "agent-tokens"),
+    join(raftHome, "engine-homes"),
+    join(raftHome, "secrets.json"),
+    join(raftHome, "runtime.json"),
+    join(raftHome, "raftlite.db"),
+  ];
+  for (const internalPath of sensitiveInternalPaths) {
+    if (isSubPathOrEqual(full, internalPath)) {
+      return {
+        ok: false,
+        error: `安全拦截：禁止将 raft-lite 内部凭证与令牌路径 "${full}" 设为工作目录。`,
+        hint: "请改用你的业务代码仓库目录，或使用 ~/.raftlite/agents/<handle> 专属目录。",
+      };
+    }
+  }
+
   const sensitiveUserDirs = [
     join(home, ".ssh"),
     join(home, ".gnupg"),
@@ -69,7 +88,7 @@ export function validateSafeWorkdir(
       return {
         ok: false,
         error: `安全拦截：禁止将本地密钥凭证目录 "${full}" 设为 Agent 工作目录。`,
-        hint: "请改用代码仓库目录或 ~/.raftlite 下的专属工作空间目录。",
+        hint: "请改用代码仓库目录或 ~/.raftlite/agents 下的专属工作空间目录。",
       };
     }
   }
@@ -170,13 +189,35 @@ export interface RuntimeConnectionInfo {
 }
 
 export function writeRuntimeInfo(homeDir: string, info: RuntimeConnectionInfo): void {
-  mkdirSync(homeDir, { recursive: true });
+  mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(homeDir, 0o700);
+  } catch {
+    // Ignore on platforms without POSIX chmod
+  }
   const file = join(homeDir, "runtime.json");
   writeFileSync(file, JSON.stringify(info, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
   try {
     chmodSync(file, 0o600);
   } catch {
     // Ignore on platforms without POSIX chmod
+  }
+}
+
+export function removeRuntimeInfo(homeDir?: string, expectedPid?: number): void {
+  const dir = resolveHomeDir(homeDir);
+  const file = join(dir, "runtime.json");
+  if (!existsSync(file)) return;
+  if (expectedPid !== undefined) {
+    const cur = readRuntimeInfo(dir);
+    if (cur && cur.pid && cur.pid !== expectedPid) {
+      return;
+    }
+  }
+  try {
+    rmSync(file, { force: true });
+  } catch {
+    // Ignore
   }
 }
 

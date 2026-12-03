@@ -3,9 +3,11 @@ import type {
   BootstrapResponse,
   ChannelRecord,
   EngineInfo,
+  GlobalSearchResponse,
   MessageRecord,
   ModelOption,
   RealtimeEvent,
+  SearchHit,
   TaskLogRecord,
   TaskRecord,
   TaskStatus,
@@ -27,12 +29,14 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
+  headers.set("X-RaftLite-UI", "1");
   if (init?.body !== undefined && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
 
   const res = await fetch(url, {
     ...init,
+    credentials: "same-origin",
     headers,
   });
 
@@ -164,6 +168,16 @@ export const api = {
     return unwrapEntity<AgentRecord>(raw, "agent");
   },
 
+  async stopAgent(id: string): Promise<AgentRecord | null> {
+    const raw = await requestJson<unknown>(`/api/agents/${encodeURIComponent(id)}/stop`, {
+      method: "POST",
+    });
+    if (isObject(raw) && isObject(raw.agent)) {
+      return raw.agent as unknown as AgentRecord;
+    }
+    return null;
+  },
+
   async resetAgentSession(id: string): Promise<AgentRecord | null> {
     const raw = await requestJson<unknown>(
       `/api/agents/${encodeURIComponent(id)}/reset-session`,
@@ -282,6 +296,21 @@ export const api = {
     );
     return unwrapArray<TaskLogRecord>(raw, "logs");
   },
+
+  async search(query: string, limit = 20): Promise<GlobalSearchResponse> {
+    const qs = new URLSearchParams({ q: query, limit: String(limit) });
+    const raw = await requestJson<unknown>(`/api/search?${qs.toString()}`);
+    if (isObject(raw)) {
+      const messages = unwrapArray<SearchHit>(raw, "messages");
+      const fallbackHits = messages.length > 0 ? messages : unwrapArray<SearchHit>(raw, "hits");
+      return {
+        query: typeof raw.query === "string" ? raw.query : query,
+        messages: fallbackHits,
+        tasks: unwrapArray<TaskRecord>(raw, "tasks"),
+      };
+    }
+    return { query, messages: [], tasks: [] };
+  },
 };
 
 const KNOWN_SSE_TYPES: ReadonlyArray<RealtimeEvent["type"]> = [
@@ -293,6 +322,7 @@ const KNOWN_SSE_TYPES: ReadonlyArray<RealtimeEvent["type"]> = [
   "channel:deleted",
   "agent:upserted",
   "agent:deleted",
+  "sync:required",
 ];
 
 export function subscribeRealtimeEvents(
@@ -302,8 +332,19 @@ export function subscribeRealtimeEvents(
   let closed = false;
   let es: EventSource | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastEventId = 0;
 
-  const dispatchRaw = (rawData: string, fallbackType?: RealtimeEvent["type"]) => {
+  const dispatchRaw = (
+    rawData: string,
+    rawEventId?: string,
+    fallbackType?: RealtimeEvent["type"],
+  ) => {
+    if (rawEventId) {
+      const parsedId = Number(rawEventId);
+      if (Number.isFinite(parsedId) && parsedId > 0) {
+        lastEventId = Math.max(lastEventId, parsedId);
+      }
+    }
     if (!rawData || !rawData.trim()) return;
     try {
       const parsed = JSON.parse(rawData);
@@ -320,19 +361,21 @@ export function subscribeRealtimeEvents(
 
   const connect = () => {
     if (closed) return;
-    es = new EventSource("/api/events");
+    const url = lastEventId > 0 ? `/api/events?since=${lastEventId}` : "/api/events";
+    es = new EventSource(url);
 
     es.onopen = () => {
       onConnectionChange?.(true);
     };
 
     es.onmessage = (ev) => {
-      dispatchRaw(ev.data);
+      dispatchRaw(ev.data, ev.lastEventId);
     };
 
     for (const eventType of KNOWN_SSE_TYPES) {
       es.addEventListener(eventType, (ev) => {
-        dispatchRaw((ev as MessageEvent).data, eventType);
+        const msgEv = ev as MessageEvent;
+        dispatchRaw(msgEv.data, msgEv.lastEventId, eventType);
       });
     }
 
@@ -346,7 +389,7 @@ export function subscribeRealtimeEvents(
         retryTimer = setTimeout(() => {
           retryTimer = null;
           connect();
-        }, 2000);
+        }, 1800);
       }
     };
   };

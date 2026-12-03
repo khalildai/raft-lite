@@ -87,21 +87,51 @@ export function computeWakeTargets(params: {
 
   const members = store
     .listChannelAgents(channelId)
-    .filter((agent) => !(message.senderKind === "agent" && agent.id === message.senderId) && agent.id !== message.senderId);
+    .filter(
+      (agent) =>
+        !(message.senderKind === "agent" && agent.id === message.senderId) &&
+        agent.id !== message.senderId,
+    );
 
-  if (members.length === 0) {
+  // The Chief Assistant (@assistant / @助手) is reachable on-demand via explicit @mention
+  // in ANY channel without needing to be added as a permanent broadcast member.
+  const assistant = store.getAssistantAgent(false);
+  const mentionablePool = [...members];
+  if (
+    assistant &&
+    assistant.id !== message.senderId &&
+    !mentionablePool.some((m) => m.id === assistant.id)
+  ) {
+    mentionablePool.push(assistant);
+  }
+
+  if (mentionablePool.length === 0) {
     return [];
   }
 
-  const mentioned = findMentionedMembers(message.content, members);
+  const mentioned = findMentionedMembers(message.content, mentionablePool);
 
   let targets: AgentRecord[] = [];
   if (mentioned.length > 0) {
     targets = mentioned;
+    for (const target of targets) {
+      if (
+        assistant &&
+        target.id === assistant.id &&
+        !members.some((m) => m.id === assistant.id) &&
+        !store.hasAgentReadCursor(channelId, assistant.id)
+      ) {
+        store.advanceAgentReadCursor(channelId, assistant.id, Math.max(0, message.seq - 10));
+      }
+    }
   } else if (message.senderKind === "human") {
     targets = members;
   } else {
-    // Agent message without explicit @mention of another member agent does not wake anyone
+    // Agent message without explicit @mention does not wake anyone
+    return [];
+  }
+
+  if (targets.length === 0) {
     return [];
   }
 

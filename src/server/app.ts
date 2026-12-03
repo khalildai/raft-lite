@@ -1,7 +1,7 @@
+import { timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import { Hono, type Context } from "hono";
-import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import type { RealtimeEventBus } from "../core/eventBus.ts";
 import { computeWakeTargets } from "../core/router.ts";
@@ -20,6 +20,7 @@ import {
   type BootstrapResponse,
   type ChannelRecord,
   type EngineHost,
+  type GlobalSearchResponse,
   type MessageRecord,
   type OverviewSnapshot,
   type TaskRecord,
@@ -33,6 +34,8 @@ export interface AppDeps {
   eventBus: RealtimeEventBus;
   staticDir?: string;
   ownerToken?: string;
+  uiSessionSecret?: string;
+  allowLan?: boolean;
 }
 
 type ErrorStatus = 400 | 401 | 403 | 404 | 409 | 422 | 500;
@@ -99,12 +102,177 @@ async function readJson<T extends Record<string, unknown>>(c: Context): Promise<
   }
 }
 
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1", "raftlite.local"]);
+
+function extractHostname(rawHostOrOrigin: string): string {
+  const trimmed = rawHostOrOrigin.trim().toLowerCase();
+  if (!trimmed) return "";
+  if (trimmed.includes("://")) {
+    try {
+      return new URL(trimmed).hostname.toLowerCase();
+    } catch {
+      return "";
+    }
+  }
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    return closeIdx >= 0 ? trimmed.slice(0, closeIdx + 1) : trimmed;
+  }
+  const colonIdx = trimmed.indexOf(":");
+  return colonIdx >= 0 ? trimmed.slice(0, colonIdx) : trimmed;
+}
+
+function safeSecretEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function parseCookieValue(cookieHeader: string | undefined, name: string): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const k = part.slice(0, eq).trim();
+    if (k === name) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return null;
+}
+
 export function createApp(deps: AppDeps): Hono {
-  const { store, engineHost, coordinator, eventBus, staticDir, ownerToken } = deps;
+  const {
+    store,
+    engineHost,
+    coordinator,
+    eventBus,
+    staticDir,
+    ownerToken,
+    uiSessionSecret,
+    allowLan = false,
+  } = deps;
   const app = new Hono();
 
-  app.use("/api/*", cors());
-  app.use("/agent-api/*", cors());
+  // 1. Global Zero-Trust Localhost & Browser Hardening Headers (No CORS wildcard!)
+  app.use("*", async (c, next) => {
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("X-Frame-Options", "DENY");
+    c.header("Referrer-Policy", "no-referrer");
+
+    if (!allowLan) {
+      const hostHeader = c.req.header("Host");
+      if (hostHeader) {
+        const hostname = extractHostname(hostHeader);
+        if (!LOOPBACK_HOSTS.has(hostname)) {
+          return jsonError(
+            c,
+            403,
+            `安全拦截：拒绝非本机回环 Host 请求 (${hostHeader})`,
+            "raft-lite 默认仅允许通过 127.0.0.1 或 localhost 访问，防止 DNS Rebinding 攻击。",
+          );
+        }
+      }
+    }
+    await next();
+  });
+
+  // 2. Human UI API Guard (/api/*): blocks cross-origin CSRF, blocks agent tokens, enforces UI session/ownerToken
+  app.use("/api/*", async (c, next) => {
+    if (c.req.path === "/api/health" && c.req.method === "GET") {
+      await next();
+      return;
+    }
+
+    // Block cross-site browser requests via Fetch Metadata
+    const secFetchSite = c.req.header("Sec-Fetch-Site")?.trim().toLowerCase();
+    if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+      return jsonError(
+        c,
+        403,
+        "安全拦截：拒绝跨站浏览器请求 (Cross-Site Request Blocked)",
+        "仅允许本机 Web 工作台同源调用 /api/*。",
+      );
+    }
+
+    // Block cross-origin Origin headers
+    const originHeader = c.req.header("Origin");
+    if (originHeader && !allowLan) {
+      const originHost = extractHostname(originHeader);
+      if (!LOOPBACK_HOSTS.has(originHost)) {
+        return jsonError(
+          c,
+          403,
+          `安全拦截：拒绝跨域 Origin (${originHeader})`,
+          "仅允许本机回环源访问。",
+        );
+      }
+    }
+
+    // Never allow Agent tokens (`sk_agent_*`) to bypass RBAC via `/api/*`
+    const authHeader = c.req.header("Authorization") ?? "";
+    const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+    const bearerToken = bearerMatch?.[1]?.trim() ?? "";
+
+    if (bearerToken) {
+      if (ownerToken && safeSecretEquals(bearerToken, ownerToken)) {
+        await next();
+        return;
+      }
+      return jsonError(
+        c,
+        403,
+        "权限隔离：Agent 令牌或无效凭证禁止调用人类 UI 接口 (/api/*)",
+        "请改用受 RBAC 管控的 `raftlite` CLI（底层走 /agent-api/*）。",
+      );
+    }
+
+    const isMutating = c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.method !== "OPTIONS";
+
+    if (uiSessionSecret) {
+      const cookieToken = parseCookieValue(c.req.header("Cookie"), "raftlite_ui");
+      const hasValidCookie = Boolean(cookieToken && safeSecretEquals(cookieToken, uiSessionSecret));
+      const hasUiHeader = c.req.header("X-RaftLite-UI") === "1";
+
+      if (hasValidCookie) {
+        if (isMutating && !hasUiHeader) {
+          return jsonError(
+            c,
+            403,
+            "安全拦截：缺少同源 UI 请求标识头 (X-RaftLite-UI)",
+            "请从 raft-lite 本地页面发起操作，或在脚本中使用 ownerToken。",
+          );
+        }
+        await next();
+        return;
+      }
+
+      // Allow same-origin browser bootstrap (e.g. local Vite dev proxy or fresh tab) to mint the SameSite=Strict cookie
+      if (
+        c.req.path === "/api/bootstrap" &&
+        c.req.method === "GET" &&
+        hasUiHeader &&
+        (secFetchSite === "same-origin" || (!secFetchSite && originHeader && LOOPBACK_HOSTS.has(extractHostname(originHeader))))
+      ) {
+        c.header(
+          "Set-Cookie",
+          `raftlite_ui=${uiSessionSecret}; HttpOnly; SameSite=Strict; Path=/`,
+        );
+        await next();
+        return;
+      }
+
+      return jsonError(
+        c,
+        401,
+        "未授权的本地 API 请求",
+        "请通过浏览器打开 raft-lite 本地地址，或在命令行通过 ~/.raftlite/runtime.json 的 ownerToken 鉴权。",
+      );
+    }
+
+    await next();
+  });
 
   function enrichAgent(agent: AgentRecord): AgentRecord {
     const live = coordinator.getAgentLiveState(agent.id);
@@ -187,6 +355,14 @@ export function createApp(deps: AppDeps): Hono {
   // Human REST API (/api/*)
   // ==========================================================================
 
+  app.get("/api/health", (c) => {
+    return c.json({
+      ok: true,
+      pid: process.pid,
+      homeDir: store.homeDir,
+    });
+  });
+
   app.get("/api/bootstrap", async (c) => {
     const channels = store.listChannels();
     const agents = store.listAgents(true).map(enrichAgent);
@@ -249,7 +425,7 @@ export function createApp(deps: AppDeps): Hono {
 
     let validatedWorkdir: string | undefined;
     if (typeof body.workdir === "string" && body.workdir.trim()) {
-      const check = validateSafeWorkdir(body.workdir);
+      const check = validateSafeWorkdir(body.workdir, store.homeDir);
       if (!check.ok) {
         return jsonError(c, 400, check.error, check.hint);
       }
@@ -308,7 +484,7 @@ export function createApp(deps: AppDeps): Hono {
 
     let validatedWorkdir = "";
     if (typeof body.workdir === "string" && body.workdir.trim()) {
-      const check = validateSafeWorkdir(body.workdir);
+      const check = validateSafeWorkdir(body.workdir, store.homeDir);
       if (!check.ok) {
         return jsonError(c, 400, check.error, check.hint);
       }
@@ -356,7 +532,7 @@ export function createApp(deps: AppDeps): Hono {
 
     let validatedWorkdir: string | undefined;
     if (typeof body.workdir === "string" && body.workdir.trim()) {
-      const check = validateSafeWorkdir(body.workdir);
+      const check = validateSafeWorkdir(body.workdir, store.homeDir);
       if (!check.ok) {
         return jsonError(c, 400, check.error, check.hint);
       }
@@ -438,7 +614,7 @@ export function createApp(deps: AppDeps): Hono {
 
     let validatedWorkdir: string | null = null;
     if (typeof body.workdir === "string" && body.workdir.trim()) {
-      const check = validateSafeWorkdir(body.workdir);
+      const check = validateSafeWorkdir(body.workdir, store.homeDir);
       if (!check.ok) {
         return jsonError(c, 400, check.error, check.hint);
       }
@@ -474,7 +650,7 @@ export function createApp(deps: AppDeps): Hono {
       if (body.workdir === null || body.workdir === "" || (typeof body.workdir === "string" && !body.workdir.trim())) {
         nextWorkdir = null;
       } else if (typeof body.workdir === "string") {
-        const check = validateSafeWorkdir(body.workdir);
+        const check = validateSafeWorkdir(body.workdir, store.homeDir);
         if (!check.ok) {
           return jsonError(c, 400, check.error, check.hint);
         }
@@ -580,6 +756,10 @@ export function createApp(deps: AppDeps): Hono {
       status: body.status,
     });
     eventBus.emit({ type: "task:upserted", task });
+    const refreshedCh = store.getChannel(ch.id);
+    if (refreshedCh) {
+      eventBus.emit({ type: "channel:upserted", channel: refreshedCh });
+    }
 
     if (body.sourceSeq) {
       const linkedMsg = store.getMessageBySeq(body.sourceSeq);
@@ -658,6 +838,10 @@ export function createApp(deps: AppDeps): Hono {
       assigneeId: resolvedAssigneeId,
     })!;
     eventBus.emit({ type: "task:upserted", task: updated });
+    const refreshedCh = store.getChannel(updated.channelId);
+    if (refreshedCh) {
+      eventBus.emit({ type: "channel:upserted", channel: refreshedCh });
+    }
 
     if (
       updated.assigneeId &&
@@ -697,15 +881,53 @@ export function createApp(deps: AppDeps): Hono {
     const rawLimit = Number(c.req.query("limit") ?? 20);
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 100) : 20;
     const hits = store.searchMessages({ query: q, channelIds, limit });
-    return c.json({ query: q, hits });
+    const tasks = store.searchTasks({ query: q, channelIds, limit: Math.min(limit, 20) });
+    return c.json({
+      query: q,
+      hits,
+      messages: hits,
+      tasks,
+    } satisfies GlobalSearchResponse & { hits: typeof hits });
   });
 
   app.get("/api/events", (c) => {
+    const rawLastId = c.req.header("Last-Event-ID") ?? c.req.query("since") ?? "";
+    const parsedLastId = Number(rawLastId.trim());
+
     return streamSSE(c, async (stream) => {
       let closed = false;
-      const unsubscribe = eventBus.subscribe((event) => {
+
+      // Replay missed events if reconnecting with Last-Event-ID / ?since=
+      if (Number.isFinite(parsedLastId) && parsedLastId > 0) {
+        const replay = eventBus.replaySince(parsedLastId);
+        if (replay.gap) {
+          await stream
+            .writeSSE({
+              id: String(eventBus.latestId),
+              data: JSON.stringify({ type: "sync:required" }),
+            })
+            .catch(() => {});
+        } else {
+          for (const item of replay.events) {
+            if (closed) break;
+            await stream
+              .writeSSE({
+                id: String(item.id),
+                data: JSON.stringify(item.event),
+              })
+              .catch(() => {});
+          }
+        }
+      }
+
+      const unsubscribe = eventBus.subscribe((event, eventId) => {
         if (closed) return;
-        void stream.writeSSE({ data: JSON.stringify(event) }).catch(() => {});
+        void stream
+          .writeSSE({
+            id: String(eventId),
+            data: JSON.stringify(event),
+          })
+          .catch(() => {});
       });
 
       const keepAliveTimer = setInterval(() => {
@@ -1140,7 +1362,7 @@ export function createApp(deps: AppDeps): Hono {
 
     let resolvedWorkdir = agentHomeDir(store.homeDir, desiredHandle);
     if (typeof body.workdir === "string" && body.workdir.trim()) {
-      const check = validateSafeWorkdir(body.workdir);
+      const check = validateSafeWorkdir(body.workdir, store.homeDir);
       if (!check.ok) {
         return jsonError(c, 400, check.error, check.hint);
       }
@@ -1216,12 +1438,12 @@ export function createApp(deps: AppDeps): Hono {
     let validatedWorkdir: string | undefined;
     if (body.workdir !== undefined) {
       if (typeof body.workdir !== "string" || !body.workdir.trim()) {
-        const check = validateSafeWorkdir(String(body.workdir ?? ""));
+        const check = validateSafeWorkdir(String(body.workdir ?? ""), store.homeDir);
         if (!check.ok) {
           return jsonError(c, 400, check.error, check.hint);
         }
       } else {
-        const check = validateSafeWorkdir(body.workdir);
+        const check = validateSafeWorkdir(body.workdir, store.homeDir);
         if (!check.ok) {
           return jsonError(c, 400, check.error, check.hint);
         }
@@ -1450,7 +1672,7 @@ export function createApp(deps: AppDeps): Hono {
 
     let validatedWorkdir: string | null = null;
     if (typeof body.workdir === "string" && body.workdir.trim()) {
-      const check = validateSafeWorkdir(body.workdir);
+      const check = validateSafeWorkdir(body.workdir, store.homeDir);
       if (!check.ok) {
         return jsonError(c, 400, check.error, check.hint);
       }
@@ -1500,7 +1722,7 @@ export function createApp(deps: AppDeps): Hono {
       if (body.workdir === null || body.workdir === "" || (typeof body.workdir === "string" && !body.workdir.trim())) {
         nextWorkdir = null;
       } else if (typeof body.workdir === "string") {
-        const check = validateSafeWorkdir(body.workdir);
+        const check = validateSafeWorkdir(body.workdir, store.homeDir);
         if (!check.ok) {
           return jsonError(c, 400, check.error, check.hint);
         }
@@ -1600,7 +1822,7 @@ export function createApp(deps: AppDeps): Hono {
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 500) : 20;
     const rawMessages = store.listMessages(ch.id, limit);
 
-    if (principal.scope !== "owner" && store.isAgentInChannel(ch.id, principal.agent.id)) {
+    if (principal.scope !== "owner") {
       const latestSeq =
         rawMessages.length > 0
           ? rawMessages[rawMessages.length - 1]!.seq
@@ -1968,6 +2190,10 @@ export function createApp(deps: AppDeps): Hono {
 
     eventBus.emit({ type: "task:upserted", task });
     eventBus.emit({ type: "message:created", message });
+    const refreshedCh = store.getChannel(ch.id);
+    if (refreshedCh) {
+      eventBus.emit({ type: "channel:upserted", channel: refreshedCh });
+    }
 
     if (assigneeId && assigneeId !== agent.id && nextHops < MAX_AGENT_HOPS) {
       coordinator.enqueueWake({
@@ -2060,6 +2286,10 @@ export function createApp(deps: AppDeps): Hono {
 
     eventBus.emit({ type: "task:upserted", task: updated });
     eventBus.emit({ type: "task:log", log });
+    const refreshedCh = store.getChannel(updated.channelId);
+    if (refreshedCh) {
+      eventBus.emit({ type: "channel:upserted", channel: refreshedCh });
+    }
 
     const actorAgentId = principal.scope === "owner" ? null : principal.agent.id;
     const triggerHops = principal.scope === "owner" ? 0 : principal.ctx.triggerHops + 1;
@@ -2123,7 +2353,14 @@ export function createApp(deps: AppDeps): Hono {
       const indexFile = join(rootDir, "index.html");
       if (existsSync(indexFile) && statSync(indexFile).isFile()) {
         const html = readFileSync(indexFile);
-        return c.body(html, 200, { "Content-Type": "text/html; charset=utf-8" });
+        const headers: Record<string, string> = {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-cache",
+        };
+        if (uiSessionSecret) {
+          headers["Set-Cookie"] = `raftlite_ui=${uiSessionSecret}; HttpOnly; SameSite=Strict; Path=/`;
+        }
+        return c.body(html, 200, headers);
       }
 
       return c.notFound();

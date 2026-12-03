@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api.ts";
-import type { EngineInfo, ModelOption } from "../../../src/shared/types.ts";
+import type { AgentRecord, EngineInfo, ModelOption } from "../../../src/shared/types.ts";
 import { ArrowRightIcon } from "./Icons.tsx";
 
 interface OnboardingViewProps {
   engines: EngineInfo[];
+  existingAssistant?: AgentRecord | null;
   onSetupAssistant: (input: {
     name: string;
     engine: string;
@@ -12,12 +13,15 @@ interface OnboardingViewProps {
     apiKey: string | null;
   }) => Promise<void>;
   onRefreshEngines: () => Promise<EngineInfo[]>;
+  onCancel?: () => void;
 }
 
 export function OnboardingView({
   engines,
+  existingAssistant,
   onSetupAssistant,
   onRefreshEngines,
+  onCancel,
 }: OnboardingViewProps) {
   const installedEngines = useMemo(
     () => engines.filter((e) => e.available),
@@ -26,18 +30,23 @@ export function OnboardingView({
   const selectableEngines = installedEngines.length > 0 ? installedEngines : engines;
 
   const defaultEngine = useMemo(() => {
+    if (existingAssistant) {
+      const matched = engines.find((e) => e.id === existingAssistant.engine);
+      if (matched) return matched;
+    }
     return (
       selectableEngines.find((e) => e.available && e.authenticated) ??
       selectableEngines[0] ??
       null
     );
-  }, [selectableEngines]);
+  }, [existingAssistant, engines, selectableEngines]);
 
-  const [name, setName] = useState("助手");
-  const [engineId, setEngineId] = useState(defaultEngine?.id ?? "claude");
+  const [name, setName] = useState(existingAssistant?.name ?? "助手");
+  const [engineId, setEngineId] = useState(existingAssistant?.engine ?? defaultEngine?.id ?? "claude");
   const [apiKey, setApiKey] = useState("");
   const [models, setModels] = useState<ModelOption[]>(defaultEngine?.models ?? []);
   const [modelId, setModelId] = useState<string>(() => {
+    if (existingAssistant?.model) return existingAssistant.model;
     const def = defaultEngine?.models.find((m) => m.isDefault) ?? defaultEngine?.models[0];
     return def?.id ?? "";
   });
@@ -46,10 +55,10 @@ export function OnboardingView({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (defaultEngine && !selectableEngines.some((e) => e.id === engineId)) {
+    if (!existingAssistant && defaultEngine && !selectableEngines.some((e) => e.id === engineId)) {
       setEngineId(defaultEngine.id);
     }
-  }, [defaultEngine, engineId, selectableEngines]);
+  }, [defaultEngine, engineId, existingAssistant, selectableEngines]);
 
   const currentEngine = useMemo(
     () => engines.find((e) => e.id === engineId) ?? null,
@@ -59,9 +68,13 @@ export function OnboardingView({
   useEffect(() => {
     const list = currentEngine?.models ?? [];
     setModels(list);
+    if (existingAssistant && existingAssistant.engine === engineId && existingAssistant.model) {
+      setModelId(existingAssistant.model);
+      return;
+    }
     const def = list.find((m) => m.isDefault) ?? list[0];
     setModelId(def?.id ?? "");
-  }, [currentEngine]);
+  }, [currentEngine, engineId, existingAssistant]);
 
   const handleApplyKeyAndLoadModels = async () => {
     if (!apiKey.trim() || !engineId) return;
@@ -110,7 +123,7 @@ export function OnboardingView({
             <span>127.0.0.1 · 数据仅存本机</span>
           </div>
           <h1 className="text-base font-semibold text-[#141416] pt-1">
-            配置你的全局主助手
+            {existingAssistant ? "调整全局主助手配置" : "配置你的全局主助手"}
           </h1>
           <p className="text-xs text-[#52525B] leading-relaxed">
             启动后直接与主助手对话，即可让它帮你招募其他 Agent、创建项目频道、拆解并跟进任务。
@@ -220,14 +233,31 @@ export function OnboardingView({
           </div>
         )}
 
-        <button
-          type="submit"
-          disabled={submitting || !engineId}
-          className="w-full py-2.5 px-4 rounded-md bg-[#141416] text-[#FFFFFF] hover:bg-[#27272A] disabled:opacity-50 text-xs font-medium flex items-center justify-center gap-2 transition cursor-pointer"
-        >
-          <span>{submitting ? "正在启动主助手…" : "启动主助手"}</span>
-          {!submitting && <ArrowRightIcon />}
-        </button>
+        <div className="flex items-center gap-2.5">
+          {onCancel && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="py-2.5 px-4 rounded-md border border-[#E5E5E7] bg-[#FFFFFF] text-[#52525B] hover:text-[#141416] hover:bg-[#F4F4F5] text-xs font-medium transition cursor-pointer"
+            >
+              返回工作台
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={submitting || !engineId}
+            className="flex-1 py-2.5 px-4 rounded-md bg-[#141416] text-[#FFFFFF] hover:bg-[#27272A] disabled:opacity-50 text-xs font-medium flex items-center justify-center gap-2 transition cursor-pointer"
+          >
+            <span>
+              {submitting
+                ? "正在保存…"
+                : existingAssistant
+                  ? "保存主助手配置"
+                  : "启动主助手"}
+            </span>
+            {!submitting && <ArrowRightIcon />}
+          </button>
+        </div>
       </form>
     </main>
   );

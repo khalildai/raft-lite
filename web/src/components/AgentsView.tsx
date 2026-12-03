@@ -22,6 +22,7 @@ interface AgentsViewProps {
       rolePrompt: string;
     },
   ) => Promise<AgentRecord>;
+  onStopAgent?: (agentId: string) => Promise<void>;
   onResetSession: (agentId: string) => Promise<void>;
   onDeleteAgent: (agentId: string) => Promise<void>;
   onRefreshAgents: () => Promise<void>;
@@ -65,6 +66,7 @@ export function AgentsView({
   defaultWorkdirHint,
   onSelectAgent,
   onSaveAgent,
+  onStopAgent,
   onResetSession,
   onDeleteAgent,
   onRefreshAgents,
@@ -138,7 +140,7 @@ export function AgentsView({
       setHandleInput("");
       setEngine(defEng);
       setModel("");
-      setWorkdir(defaultWorkdirHint || "~");
+      setWorkdir(defaultWorkdirHint && defaultWorkdirHint !== "~" ? defaultWorkdirHint : "");
       setRolePrompt(
         "你是团队协作工程师。\n- 围绕自己的职责边界直接解决问题，群内回复保持精炼清晰。\n- 涉及代码修改或验证前，先认领对应任务并记录关键验证结果。",
       );
@@ -198,10 +200,6 @@ export function AgentsView({
     }
     if (!engine.trim()) {
       setErrorMessage("请选择绑定的本地引擎");
-      return;
-    }
-    if (!workdir.trim()) {
-      setErrorMessage("请填写默认工作目录");
       return;
     }
 
@@ -358,6 +356,15 @@ export function AgentsView({
           <div className="flex items-center gap-2 text-xs shrink-0">
             {editingAgent && (
               <>
+                {editingAgent.status === "working" && onStopAgent && (
+                  <button
+                    type="button"
+                    onClick={() => void onStopAgent(editingAgent.id)}
+                    className="px-2.5 py-1 rounded-md border border-[#141416] text-[#141416] hover:bg-[#F4F4F5] font-medium transition cursor-pointer"
+                  >
+                    停止当前回合
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleReset}
@@ -557,7 +564,7 @@ export function AgentsView({
               type="text"
               value={workdir}
               onChange={(e) => setWorkdir(e.target.value)}
-              placeholder="~/Workspace/my-project"
+              placeholder="留空默认使用专属目录 ~/.raftlite/agents/<handle>，或填写本地项目路径"
               className="w-full px-3 py-2 rounded-md bg-[#FAFAFA] border border-[#E5E5E7] focus:border-[#141416] font-mono text-[#141416] outline-none transition"
             />
           </div>

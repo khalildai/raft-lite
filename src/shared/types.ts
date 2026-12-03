@@ -31,6 +31,7 @@ export interface ChannelRecord {
   isDirect?: boolean;   // true for 1v1 direct channels such as '#assistant'
   workdir: string | null;
   taskSeq: number;
+  openTaskCount?: number; // count of unfinished tasks ('todo' + 'doing')
   agentIds: string[];   // member agent IDs
   createdAt: number;
 }
@@ -226,6 +227,12 @@ export interface BootstrapResponse {
   assistantChannelId?: string | null;
 }
 
+export interface GlobalSearchResponse {
+  query: string;
+  messages: SearchHit[];
+  tasks: TaskRecord[];
+}
+
 export type RealtimeEvent =
   | { type: "message:created"; message: MessageRecord }
   | { type: "task:upserted"; task: TaskRecord }
@@ -234,4 +241,5 @@ export type RealtimeEvent =
   | { type: "channel:upserted"; channel: ChannelRecord }
   | { type: "channel:deleted"; channelId: string }
   | { type: "agent:upserted"; agent: AgentRecord }
-  | { type: "agent:deleted"; agentId: string };
+  | { type: "agent:deleted"; agentId: string }
+  | { type: "sync:required" };

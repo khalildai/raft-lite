@@ -271,9 +271,9 @@ web/ (React 19 + Vite)  ──HTTP /api/* + SSE /api/events──┐
 ## 7. 测试与验证
 
 ```bash
-pnpm test        # Vitest：3 个文件 / 8 个用例
+pnpm test        # Vitest：4 个文件 / 11 个用例
 pnpm typecheck   # 前后端严格类型检查（含 web/tsconfig.json）
-pnpm build       # 前端静态资源 + CLI 产物
+pnpm build       # 前端静态资源 (gzip ~93KB) + CLI 产物
 ```
 
 | 测试文件 | 覆盖点 |
@@ -281,8 +281,9 @@ pnpm build       # 前端静态资源 + CLI 产物
 | `test/server.test.ts` | `@handle` / `@中文名` / `/note` / 广播 / hops≥4 熔断；HELD 409 与 `--force`；CLI read/send/task 端到端；REST + SSE + SPA fallback |
 | `test/ai-native-cli.test.ts` | 离线 `manual`/`--help`、runtime.json 发现、7 域命令、三层 RBAC、`validateSafeWorkdir`、per-Agent auth 文件鉴权 |
 | `test/coordinator.test.ts` | 唤醒合并、fresh session 注入 MEMORY、工具步骤写 task_logs、sessionId 持久化 |
+| `test/security-and-resilience.test.ts` | DNS Rebinding / 跨站 CSRF / Agent 越权访问 `/api/*` 拦截；`0700`/`0600` 权限与内部目录保护；崩溃后僵尸 `working` 自愈；游标与成员解耦及全频道 `@助手` 按需召唤；SSE `Last-Event-ID` 断点续传与溢出 `sync:required` |
 
-最小手工冒烟：`raftlite start --no-open --home /tmp/raftlite-smoke` → 另开终端 `raftlite overview` → `raftlite agent list` → `raftlite channel create ...`。
+最小手工冒烟：`raftlite start --no-open --home /tmp/raftlite-smoke` → `raftlite doctor` → `raftlite overview` → `raftlite stop`。
 
 ---
 
@@ -307,11 +308,9 @@ pnpm build       # 前端静态资源 + CLI 产物
 
 ---
 
-## 9. 已知边界（观察，非缺陷）
+## 9. 可靠性与零信任防线内建能力
 
-- SSE **无事件回放**（无 `Last-Event-ID`）：断线期间的事件不会补发；前端重连只恢复连接，切频道或刷新页面才会重新拉取消息。
-- Agent 的 `token` 只存在内存：服务重启后旧 token 全部失效，需等待下一次唤醒重新签发。
-- `store` 的 `hydrateMessage()` / `hydrateTask()` 会为每条记录补查 sender / task，属本地 SQLite 上的 N+1 小查询；消息量大时可考虑 join 化。
-- `listMessages` / `listTaskLogs` 只有 `limit`，没有游标分页；前端默认取 100 条，`/api/channels/:id/messages` 上限 1000、`/agent-api/read` 上限 500、`task_logs` 默认 100。
-- `/api/*` 无 Bearer 鉴权，安全前提是默认绑定 `127.0.0.1`；使用 `--host 0.0.0.0` 会把无鉴权接口暴露到局域网，需自行加反向代理与认证。
-- 单实例假设：`runtime.json` 指向最后启动的进程，多实例会互相覆盖。
+- **SSE 断点自动回放 (`Last-Event-ID` / `?since=`)**：`RealtimeEventBus` 维护递增序号环形缓冲（256 条），短时断网重连精准补发遗漏事件；超出窗口或服务重启时自动下发 `sync:required` 触发前端静默全量对齐。
+- **零信任本机 `/api/*` 防护**：移除通配 CORS，内置回环 `Host` 白名单（阻断 DNS Rebinding）、`Sec-Fetch-Site` / `Origin` 同源校验、`HttpOnly; SameSite=Strict` 会话 Cookie + `X-RaftLite-UI: 1` 写操作预检头，并硬性禁止 `sk_agent_*` 令牌访问 `/api/*`。
+- **游标与成员物理分离 (`agent_cursors` vs `channel_agents`)**：全局主助手 (`@assistant` / `@助手`) 可在任意频道通过显式 `@` 按需召唤，读写推进独立游标而不污染项目频道成员列表。
+- **启动自愈与批量查询**：服务启动自动将异常中断遗留的 `working` 状态重置为 `idle`；`listChannels` 与 `listMessages` 采用批量预取消除 N+1 查询；`raftlite start` 支持单实例存活探测幂等防撞，配合 `raftlite stop` / `raftlite doctor` 形成完整本地运维闭环。

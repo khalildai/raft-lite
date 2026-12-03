@@ -27,6 +27,8 @@ interface ChannelViewProps {
   taskLogsLoading: boolean;
   onOpenEditChannel: () => void;
   onConfigureAssistant?: () => void;
+  onStopAgent?: (agentId: string) => Promise<void>;
+  onResetAgentSession?: (agentId: string) => Promise<void>;
   onSelectTask: (taskId: string | null) => void;
   onSendMessage: (content: string, taskId?: string) => Promise<void>;
   onCreateTask: (input: {
@@ -99,6 +101,8 @@ export function ChannelView({
   taskLogsLoading,
   onOpenEditChannel,
   onConfigureAssistant,
+  onStopAgent,
+  onResetAgentSession,
   onSelectTask,
   onSendMessage,
   onCreateTask,
@@ -190,14 +194,26 @@ export function ChannelView({
     ta.style.height = `${Math.min(ta.scrollHeight, 132)}px`;
   }, [draft]);
 
+  const globalAssistant = useMemo(
+    () => agents.find((a) => a.isAssistant) ?? null,
+    [agents],
+  );
+
+  const mentionPool = useMemo(() => {
+    const base = memberAgents.length > 0 ? [...memberAgents] : [...agents];
+    if (globalAssistant && !base.some((a) => a.id === globalAssistant.id)) {
+      base.push(globalAssistant);
+    }
+    return base;
+  }, [memberAgents, agents, globalAssistant]);
+
   const mentionCandidates = useMemo(() => {
     if (mentionQuery === null) return [];
     const q = mentionQuery.toLowerCase();
-    const pool = memberAgents.length > 0 ? memberAgents : agents;
-    return pool.filter(
+    return mentionPool.filter(
       (a) => a.handle.toLowerCase().includes(q) || a.name.toLowerCase().includes(q),
     );
-  }, [mentionQuery, memberAgents, agents]);
+  }, [mentionQuery, mentionPool]);
 
   const updateDraftWithMentionCheck = (value: string, caretPos: number | null) => {
     setDraft(value);
@@ -263,6 +279,26 @@ export function ChannelView({
   const handleSend = async () => {
     const text = draft.trim();
     if (!text || sending) return;
+
+    // Built-in lightweight local slash commands (/stop, /clear)
+    if (text === "/stop") {
+      setDraft("");
+      setMentionQuery(null);
+      if (onStopAgent) {
+        await Promise.all(workingMembers.map((ag) => onStopAgent(ag.id)));
+      }
+      return;
+    }
+    if (text === "/clear") {
+      setDraft("");
+      setMentionQuery(null);
+      if (onResetAgentSession) {
+        const targets = memberAgents.length > 0 ? memberAgents : globalAssistant ? [globalAssistant] : [];
+        await Promise.all(targets.map((ag) => onResetAgentSession(ag.id)));
+      }
+      return;
+    }
+
     setSending(true);
     setMentionQuery(null);
     try {
@@ -339,11 +375,21 @@ export function ChannelView({
     }
   };
 
-  // Working agents in this channel
-  const workingMembers = useMemo(
-    () => memberAgents.filter((a) => a.status === "working"),
-    [memberAgents],
-  );
+  // Working agents in this channel (including @assistant if summoned here)
+  const workingMembers = useMemo(() => {
+    const list = memberAgents.filter((a) => a.status === "working");
+    if (
+      globalAssistant &&
+      globalAssistant.status === "working" &&
+      !list.some((a) => a.id === globalAssistant.id) &&
+      (channel.isDirect ||
+        channel.name === "assistant" ||
+        globalAssistant.activityDetail?.includes(`#${channel.name}`))
+    ) {
+      list.push(globalAssistant);
+    }
+    return list;
+  }, [memberAgents, globalAssistant, channel.isDirect, channel.name]);
 
   const errorMembers = useMemo(
     () => memberAgents.filter((a) => a.status === "error" && a.lastError),
@@ -402,15 +448,27 @@ export function ChannelView({
                   {primaryAssistant?.model ? ` (${primaryAssistant.model})` : ""}
                 </span>
               </div>
-              {onConfigureAssistant && (
-                <button
-                  type="button"
-                  onClick={onConfigureAssistant}
-                  className="px-2.5 py-1 rounded border border-[#E5E5E7] text-xs text-[#52525B] hover:text-[#141416] hover:bg-[#F4F4F5] transition cursor-pointer"
-                >
-                  配置助手
-                </button>
-              )}
+              <div className="flex items-center gap-2 shrink-0">
+                {primaryAssistant && onResetAgentSession && (
+                  <button
+                    type="button"
+                    onClick={() => void onResetAgentSession(primaryAssistant.id)}
+                    title="重置当前会话上下文（保留 MEMORY.md 长期记忆）"
+                    className="px-2.5 py-1 rounded border border-[#E5E5E7] text-xs text-[#787880] hover:text-[#141416] hover:bg-[#F4F4F5] transition cursor-pointer"
+                  >
+                    重置上下文
+                  </button>
+                )}
+                {onConfigureAssistant && (
+                  <button
+                    type="button"
+                    onClick={onConfigureAssistant}
+                    className="px-2.5 py-1 rounded border border-[#E5E5E7] text-xs text-[#52525B] hover:text-[#141416] hover:bg-[#F4F4F5] transition cursor-pointer"
+                  >
+                    配置助手
+                  </button>
+                )}
+              </div>
             </>
           ) : (
             <>
@@ -635,14 +693,16 @@ export function ChannelView({
                 return (
                   <div
                     key={ag.id}
-                    onClick={() => {
-                      if (activeTask) onSelectTask(activeTask.id);
-                    }}
-                    className={`flex items-center justify-between gap-3 text-[11.5px] font-mono text-[#787880] px-1 ${
-                      activeTask ? "cursor-pointer hover:text-[#141416]" : ""
-                    }`}
+                    className="flex items-center justify-between gap-3 text-[11.5px] font-mono text-[#787880] px-1"
                   >
-                    <span className="flex items-center gap-2 min-w-0 truncate">
+                    <span
+                      onClick={() => {
+                        if (activeTask) onSelectTask(activeTask.id);
+                      }}
+                      className={`flex items-center gap-2 min-w-0 truncate ${
+                        activeTask ? "cursor-pointer hover:text-[#141416]" : ""
+                      }`}
+                    >
                       <span className="w-1.5 h-1.5 rounded-full bg-[#141416] shrink-0 raft-working-dot" />
                       <span className="truncate">
                         {ag.name} ({ag.engine}) 正在执行
@@ -650,7 +710,26 @@ export function ChannelView({
                         {ag.activityDetail || "思考中…"}
                       </span>
                     </span>
-                    {activeTask && <span className="shrink-0">查看执行记录 →</span>}
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      {activeTask && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectTask(activeTask.id)}
+                          className="hover:text-[#141416] transition cursor-pointer"
+                        >
+                          查看记录 →
+                        </button>
+                      )}
+                      {onStopAgent && (
+                        <button
+                          type="button"
+                          onClick={() => void onStopAgent(ag.id)}
+                          className="px-1.5 py-0.5 rounded border border-[#E5E5E7] text-[#141416] hover:bg-[#F4F4F5] transition cursor-pointer"
+                        >
+                          停止
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -666,9 +745,9 @@ export function ChannelView({
               ))}
 
               {/* Quick @Agent Clickable Chips */}
-              {memberAgents.length > 0 && (
+              {mentionPool.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 px-0.5">
-                  {memberAgents.map((ag) => (
+                  {mentionPool.map((ag) => (
                     <button
                       key={ag.id}
                       type="button"

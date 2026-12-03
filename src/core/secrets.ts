@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -13,6 +14,7 @@ export const ENGINE_API_KEY_ENV: Record<string, string> = {
 
 interface SecretsFile {
   engineKeys?: Record<string, string>;
+  uiSessionSecret?: string;
 }
 
 /**
@@ -23,7 +25,12 @@ export class LocalSecretStore {
   private readonly filePath: string;
 
   constructor(homeDir: string) {
-    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+    try {
+      chmodSync(homeDir, 0o700);
+    } catch {
+      // Ignore on non-POSIX
+    }
     this.filePath = join(homeDir, "secrets.json");
   }
 
@@ -69,6 +76,16 @@ export class LocalSecretStore {
     return this.getEngineApiKey(engineId) !== null;
   }
 
+  getOrCreateUiSessionSecret(): string {
+    const data = this.readAll();
+    if (typeof data.uiSessionSecret === "string" && data.uiSessionSecret.length >= 32) {
+      return data.uiSessionSecret;
+    }
+    const generated = `ui_${randomBytes(24).toString("hex")}`;
+    this.writeAll({ ...data, uiSessionSecret: generated });
+    return generated;
+  }
+
   /**
    * Builds engine-specific environment variables (including isolated DSH_HOME when
    * a custom DEEPSEEK_API_KEY is configured so stale ~/.dsh/.credentials.yaml does not override it).
@@ -80,7 +97,7 @@ export class LocalSecretStore {
     const env: Record<string, string> = { [envVar]: key };
     if (engineId === "dsh") {
       const isolatedDshHome = join(homeDir, "engine-homes", "dsh");
-      mkdirSync(isolatedDshHome, { recursive: true });
+      mkdirSync(isolatedDshHome, { recursive: true, mode: 0o700 });
       env.DSH_HOME = isolatedDshHome;
     }
     return env;

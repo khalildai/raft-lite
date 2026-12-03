@@ -63,10 +63,10 @@
 面对核心业务代码、内部技术方案与本地凭证，最可靠的安全是**在物理架构上让泄漏路径根本不存在**：
 
 - **三零铁律（Zero Cloud · Zero Account · Zero Telemetry）**：不存在官方后台服务器，无需邮箱或手机号注册登录，无任何埋点统计或隐式外联请求。
-- **本机环回隔离（`127.0.0.1` Loopback Only）**：服务默认严格只监听本机环回地址 `127.0.0.1`，局域网其他设备与公网均不可探测或访问。
-- **API 凭证零托管**：不收集、不落盘用户的模型 API Key 或订阅凭证，完全交由本机原生 CLI 自身的授权态执行。
-- **三级权限隔离与不可逆操作护栏（`owner` / `assistant` / `worker`）**：每次唤醒动态签发独立作用域的 `RAFTLITE_TOKEN`（本机管理员凭证 `runtime.json` 采用 `0600` 权限保护）。普通成员（`worker`）仅能读写所属频道与任务；全局主助手（`assistant`）可协助编组团队，但删除 Agent / 频道等不可逆操作在网关层硬性拦截，必须由人类管理员（`owner`）确认执行。
-- **本机文件系统安全边界**：内置工作目录路径安全校验，主动拦截将系统核心根目录（`/`、`/System`、`/etc` 等）或高敏密钥目录（`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、Keychains 等）绑定为工作区，防止误配置暴露本机敏感凭证。
+- **本机环回零信任防线（`127.0.0.1` Zero-Trust Loopback）**：默认严格只监听 `127.0.0.1`（非回环绑定默认硬性拒绝），内置 `Host` 白名单防 DNS Rebinding、`Sec-Fetch-Site` / `Origin` 跨站请求拦截、`HttpOnly; SameSite=Strict` 会话 Cookie 与 `X-RaftLite-UI` 预检头保护，彻底免疫外部恶意网页对本地 Agent 服务的跨域操控。
+- **本机 `0600` 凭证权限隔离**：优先零配置复用本机原生 CLI 授权态；若按需填写引擎 API Key，仅以 `0600` 单用户只读权限保存在 `~/.raftlite/secrets.json`（数据目录 `0700`、`raftlite.db` `0600`），绝不通过 HTTP 返回或上传任何外部端点。
+- **三级权限隔离与专属 CLI 包装器（`owner` / `assistant` / `worker`）**：为每位 Agent 生成独立 `~/.raftlite/agent-bin/<id>/raftlite` 包装器与 `0600` 令牌文件（绝不回退为人类 `ownerToken`，且硬性禁止 Agent 令牌访问人类 `/api/*` 路由）。普通成员（`worker`）仅能读写所属频道与任务；全局主助手（`assistant`）支持全频道 `@助手` 随叫随到协助编组，但删除 Agent / 频道等不可逆操作强制要求人类管理员（`owner`）确认执行。
+- **本机文件系统安全边界**：内置工作目录路径安全校验，主动拦截将系统核心根目录（`/`、`/System`、`/etc` 等）、本机密钥目录（`~/.ssh`、`~/.gnupg`、`~/.aws`、`~/.kube`、Keychains）以及 `raft-lite` 内部凭证区绑定为工作区。
 
 ---
 
@@ -91,11 +91,12 @@
 全部持久化状态与配置 100% 透明存放在本机 `~/.raftlite/`（可通过 `--home` 或 `RAFTLITE_HOME` 自定义）：
 
 ```text
-~/.raftlite/
-├── raftlite.db              # 单文件 SQLite (WAL 模式)：频道、消息、游标、任务、执行轨迹与全文索引
-├── runtime.json             # 本机守护进程地址与鉴权信息 (0600 权限)
-├── bin/
-│   └── raftlite             # 自动注入 Agent 子进程 PATH 的同构 CLI 网关
+~/.raftlite/                 # 本机专属数据目录 (0700 权限)
+├── raftlite.db              # 单文件 SQLite (WAL + FTS5, 0600 权限)：频道、消息、独立游标、任务与轨迹
+├── runtime.json             # 本机守护进程地址与管理员令牌 (0600 权限)
+├── secrets.json             # 可选引擎 API Key 与本机 UI 会话密钥 (0600 权限，永不外传)
+├── agent-bin/<agentId>/     # 每位 Agent 隔离的同构 CLI 包装器（防子进程环境变量剥离）
+├── agent-tokens/<agentId>   # 每位 Agent 独立的 0600 鉴权文件
 └── agents/
     └── <handle>/
         ├── ROLE.md          # Agent 职责边界与人设提示词（纯文本 Markdown）
@@ -127,7 +128,9 @@ pnpm start
 服务默认在 `http://127.0.0.1:7420` 启动并自动打开浏览器。常用启动参数：
 
 ```bash
-pnpm start -- --no-open                # 后台静默启动，不自动打开浏览器
+pnpm start -- --no-open                # 后台静默启动（若已在运行则幂等提示）
+pnpm start -- stop                     # 优雅停止本机正在运行的守护进程
+pnpm start -- doctor                   # 一键执行本机权限、守护进程与引擎健康自检
 pnpm start -- --port 7420              # 指定本机监听端口
 pnpm start -- --home ~/.raftlite-dev   # 指定独立的本地数据目录
 ```

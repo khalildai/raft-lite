@@ -14,7 +14,7 @@ interface SidebarProps {
   agents: AgentRecord[];
   engines: EngineInfo[];
   assistantChannelId: string | null;
-  taskCounts: Record<string, number>;
+  openTaskCounts: Record<string, number>;
   activeNav: ActiveNav;
   sseConnected: boolean;
   onSelectChannel: (channelId: string) => void;
@@ -22,6 +22,7 @@ interface SidebarProps {
   onSelectAgent: (agentId: string) => void;
   onNewAgent: () => void;
   onOpenEngines: () => void;
+  onOpenSearch: () => void;
 }
 
 export function Sidebar({
@@ -29,7 +30,7 @@ export function Sidebar({
   agents,
   engines,
   assistantChannelId,
-  taskCounts,
+  openTaskCounts,
   activeNav,
   sseConnected,
   onSelectChannel,
@@ -37,6 +38,7 @@ export function Sidebar({
   onSelectAgent,
   onNewAgent,
   onOpenEngines,
+  onOpenSearch,
 }: SidebarProps) {
   const readyCount = engines.filter((e) => e.available && e.authenticated).length;
   const assistant = agents.find((a) => a.isAssistant) ?? null;
@@ -49,8 +51,8 @@ export function Sidebar({
     activeNav.channelId === assistantChannelId;
 
   return (
-    <aside className="w-[204px] shrink-0 bg-[#FAFAFA] border-r border-[#E5E5E7] flex flex-col justify-between text-[13px] select-none">
-      <div className="p-3 space-y-5 overflow-y-auto flex-1 min-h-0">
+    <aside className="w-[208px] shrink-0 bg-[#FAFAFA] border-r border-[#E5E5E7] flex flex-col justify-between text-[13px] select-none">
+      <div className="p-3 space-y-4 overflow-y-auto flex-1 min-h-0">
         {/* Brand Header */}
         <div className="flex items-center justify-between px-1.5 pt-0.5">
           <div className="flex items-center gap-2">
@@ -65,9 +67,19 @@ export function Sidebar({
             className={`w-1.5 h-1.5 rounded-full ${
               sseConnected ? "bg-[#141416]/60" : "bg-[#787880]/30"
             }`}
-            title={sseConnected ? "实时事件流已连接" : "实时事件流重连中"}
+            title={sseConnected ? "实时事件流已连接（支持断线自动回放）" : "实时事件流重连中"}
           />
         </div>
+
+        {/* Quiet Quick Search Trigger (⌘K) */}
+        <button
+          type="button"
+          onClick={onOpenSearch}
+          className="w-full px-2.5 py-1.5 rounded-md border border-[#E5E5E7] bg-[#FFFFFF] hover:bg-[#F4F4F5] flex items-center justify-between text-xs text-[#787880] hover:text-[#141416] transition cursor-pointer"
+        >
+          <span>搜索消息与任务…</span>
+          <span className="font-mono text-[10.5px]">⌘K</span>
+        </button>
 
         {/* Pinned Top: Chief Assistant */}
         {assistant && assistantChannelId && (
@@ -116,7 +128,7 @@ export function Sidebar({
                 const isActive =
                   (activeNav.kind === "channel" || activeNav.kind === "edit-channel") &&
                   activeNav.channelId === ch.id;
-                const count = taskCounts[ch.id] ?? 0;
+                const openCount = openTaskCounts[ch.id] ?? 0;
 
                 return (
                   <button
@@ -133,9 +145,12 @@ export function Sidebar({
                       <span className="text-[#787880] font-mono mr-1">#</span>
                       {ch.name}
                     </span>
-                    {count > 0 && (
-                      <span className="text-[11px] font-mono text-[#787880] ml-2 shrink-0">
-                        {count}
+                    {openCount > 0 && (
+                      <span
+                        title={`未完成任务: ${openCount}`}
+                        className="text-[11px] font-mono text-[#787880] ml-2 shrink-0"
+                      >
+                        {openCount}
                       </span>
                     )}
                   </button>
@@ -209,7 +224,7 @@ export function Sidebar({
         </button>
         <div
           className="px-2 py-0.5 flex items-center justify-between font-mono text-[10.5px] text-[#787880]"
-          title="无云端服务器、无遥测，全部数据仅保存在本机 ~/.raftlite"
+          title="零云端、零账号、同源防重绑定保护，全部数据 0600 权限保存在 ~/.raftlite"
         >
           <span>127.0.0.1</span>
           <span>数据仅存本机</span>
