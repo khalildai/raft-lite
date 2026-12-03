@@ -1,6 +1,6 @@
 # Raft Lite V1 — 整体系统架构与极简界面设计书
 
-> **核心目标**：用最薄的一层本地代码（约 2,500 行 TypeScript），在 `@botiverse/oar`（Apache-2.0）之上构建一个 **100% 本地运行、零云端依赖、纯黑白灰极简风格** 的多 Agent 频道协作与任务跟踪软件。
+> **核心目标**：用最薄的一层本地代码，在 `@botiverse/oar`（Apache-2.0）之上构建一个 **100% 本地运行、零云端依赖、纯黑白灰极简风格** 的 AI-Native 多 Agent 频道协作与任务跟踪软件。（最新实现细节详见 [CORE_MODULES.md](./CORE_MODULES.md)）
 
 ---
 
