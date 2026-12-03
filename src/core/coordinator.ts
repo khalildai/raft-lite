@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
 import type { RaftLiteStore } from "../db/store.ts";
 import type {
   ActiveAgentTokenContext,
@@ -13,7 +12,13 @@ import type {
 } from "../shared/types.ts";
 import { buildAgentSystemPrompt, buildWakePrompt } from "./agentGuide.ts";
 import type { RealtimeEventBus } from "./eventBus.ts";
-import { agentHomeDir, ensureCliBinDir, readAgentMemory, readAgentRole } from "./workspace.ts";
+import {
+  agentHomeDir,
+  ensureCliBinDir,
+  readAgentMemory,
+  readAgentRole,
+  writeAgentCliWrapper,
+} from "./workspace.ts";
 
 interface PendingChannelWake {
   channelId: string;
@@ -57,8 +62,7 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
     turnTimeoutMs = 10 * 60_000,
   } = opts;
 
-  const binDir = ensureCliBinDir(store.homeDir, cliEntryPath);
-  const cliWrapperPath = join(binDir, "raftlite");
+  ensureCliBinDir(store.homeDir, cliEntryPath);
 
   const slots = new Map<string, AgentRuntimeSlot>();
   const tokens = new Map<string, ActiveAgentTokenContext>();
@@ -131,7 +135,7 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
 
   function isInternalCliStep(stepKind: StepKind, detail: string): boolean {
     if (stepKind !== "bash") return false;
-    return /\braftlite\s+(read|send|task|overview|status|engine|agent|channel|search|manual)\b/.test(
+    return /(?:^|[/"'\s])raftlite(?=["'\s])[\s"']*(read|send|task|overview|status|engine|agent|channel|search|manual)\b/.test(
       detail,
     );
   }
@@ -173,6 +177,12 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
       triggerHops: wake.maxHops,
     });
 
+    const agentCli = writeAgentCliWrapper(store.homeDir, cliEntryPath, {
+      agentId: agent.id,
+      url: serverUrl(),
+      token: slot.token,
+    });
+
     setStatus(agent.id, slot, "working", `响应 #${channel.name}…`, null);
 
     const homePath = agentHomeDir(store.homeDir, agent.handle);
@@ -193,7 +203,7 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
           agent,
           rolePrompt,
           agentHomePath: homePath,
-          cliPath: cliWrapperPath,
+          cliPath: agentCli.wrapperPath,
         });
 
         const opened = await engineHost.openSession(
@@ -204,8 +214,9 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
             resumeSessionId: agent.sessionId,
             appendSystemPrompt: systemPrompt,
             env: {
-              PATH: binDir,
-              RAFTLITE_CLI: cliWrapperPath,
+              PATH: agentCli.binDir,
+              RAFTLITE_CLI: agentCli.wrapperPath,
+              RAFTLITE_AGENT_AUTH_FILE: agentCli.authFilePath,
               RAFTLITE_URL: serverUrl(),
               RAFTLITE_TOKEN: slot.token,
               RAFTLITE_CHANNEL: channel.name,
@@ -270,7 +281,7 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
         }
       }, turnTimeoutMs);
 
-      const delivery = await slot.session.deliver(prompt, `wake_${randomUUID().slice(0, 8)}`);
+      const delivery = await slot.session.deliver(prompt, randomUUID());
       if (delivery.outcome === "rejected") {
         clearWatchdog(slot);
         slot.turnRunning = false;
@@ -309,7 +320,7 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
           void slot.session
             .deliver(
               `[raft-lite 实时补充通知] 频道 #${channel.name} 刚刚又有新消息到达。请运行 \`raftlite read --channel "#${channel.name}"\` 查看。`,
-              `steer_${randomUUID().slice(0, 8)}`,
+              randomUUID(),
             )
             .catch(() => undefined);
         }

@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runAgentCli } from "../src/cli/agentCli.ts";
 import { RealtimeEventBus } from "../src/core/eventBus.ts";
-import { writeRuntimeInfo } from "../src/core/workspace.ts";
+import { writeAgentCliWrapper, writeRuntimeInfo } from "../src/core/workspace.ts";
 import { RaftLiteStore } from "../src/db/store.ts";
 import { createApp } from "../src/server/app.ts";
 import type {
@@ -714,5 +714,63 @@ describe("AI-Native CLI (7 domains, auto-discovery, 3-tier RBAC, safety & FTS5 s
     expect(ownerDelAgent.code).toBe(0);
     expect(ownerDelAgent.stdout).toContain("agent @ops deleted");
     expect(store.getAgent("ops", false)).toBeNull();
+  });
+
+  it("authenticates as the agent via RAFTLITE_AGENT_AUTH_FILE even when RAFTLITE_TOKEN is stripped", async () => {
+    writeRuntimeInfo(tempDir, {
+      url: "http://raftlite.local",
+      ownerToken,
+      pid: process.pid,
+      startedAt: Date.now(),
+    });
+
+    const assistant = store.createAgent({
+      name: "助手",
+      handle: "assistant",
+      engine: "dsh",
+      workdir: projDirA,
+      isAssistant: true,
+    });
+    const assistantCh = store.ensureAssistantChannel(assistant.id);
+    const agentToken = "sk_agent_dsh_wrapper_test";
+    coordinator.registerToken(agentToken, {
+      agentId: assistant.id,
+      defaultChannelId: assistantCh.id,
+      triggerHops: 0,
+    });
+
+    const wrapped = writeAgentCliWrapper(tempDir, join(tempDir, "dist/cli/main.js"), {
+      agentId: assistant.id,
+      url: "http://raftlite.local",
+      token: agentToken,
+    });
+    expect(statSync(wrapped.authFilePath).mode & 0o777).toBe(0o600);
+
+    // Simulate an engine subprocess (like DSH) that stripped RAFTLITE_TOKEN/RAFTLITE_URL
+    // while runtime.json with ownerToken exists in RAFTLITE_HOME!
+    const strippedWrapperEnv: NodeJS.ProcessEnv = {
+      RAFTLITE_HOME: tempDir,
+      RAFTLITE_AGENT_AUTH_FILE: wrapped.authFilePath,
+    };
+
+    const readRes = await execCli(["read"], strippedWrapperEnv);
+    expect(readRes.code).toBe(0);
+
+    const sendRes = await execCli(["send", "已完成创建任务汇报"], strippedWrapperEnv);
+    expect(sendRes.code).toBe(0);
+
+    const msgs = store.listMessages(assistantCh.id, 10);
+    const last = msgs[msgs.length - 1]!;
+    expect(last.senderKind).toBe("agent");
+    expect(last.senderId).toBe(assistant.id);
+    expect(last.senderName).toBe("助手");
+
+    // And if authFilePath is corrupted/missing, it MUST fail rather than impersonating ownerToken!
+    const brokenEnv: NodeJS.ProcessEnv = {
+      RAFTLITE_HOME: tempDir,
+      RAFTLITE_AGENT_AUTH_FILE: join(tempDir, "agent-tokens", "missing.json"),
+    };
+    const brokenRes = await execCli(["send", "不应变成人类身份"], brokenEnv);
+    expect(brokenRes.code).toBe(1);
   });
 });

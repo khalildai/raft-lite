@@ -86,9 +86,39 @@ export const api = {
         channels: unwrapArray<ChannelRecord>(raw, "channels"),
         agents: unwrapArray<AgentRecord>(raw, "agents"),
         engines: unwrapArray<EngineInfo>(raw, "engines"),
+        assistantChannelId:
+          typeof raw.assistantChannelId === "string" ? raw.assistantChannelId : null,
       };
     }
-    return { channels: [], agents: [], engines: [] };
+    return { channels: [], agents: [], engines: [], assistantChannelId: null };
+  },
+
+  async setupAssistant(input: {
+    name?: string;
+    engine: string;
+    model?: string | null;
+    apiKey?: string | null;
+  }): Promise<{ assistant: AgentRecord; channel: ChannelRecord; engines: EngineInfo[] }> {
+    return requestJson<{ assistant: AgentRecord; channel: ChannelRecord; engines: EngineInfo[] }>(
+      "/api/assistant/setup",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  async setEngineCredentials(
+    engineId: string,
+    apiKey: string | null,
+  ): Promise<{ ok: boolean; engine: EngineInfo }> {
+    return requestJson<{ ok: boolean; engine: EngineInfo }>(
+      `/api/engines/${encodeURIComponent(engineId)}/credentials`,
+      {
+        method: "POST",
+        body: JSON.stringify({ apiKey }),
+      },
+    );
   },
 
   async listEngines(refresh = false): Promise<EngineInfo[]> {

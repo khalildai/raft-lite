@@ -6,13 +6,14 @@ export type ActiveNav =
   | { kind: "channel"; channelId: string }
   | { kind: "new-channel" }
   | { kind: "edit-channel"; channelId: string }
-  | { kind: "agents"; agentId: string | null } // null = create new agent
+  | { kind: "agents"; agentId: string | null }
   | { kind: "engines" };
 
 interface SidebarProps {
   channels: ChannelRecord[];
   agents: AgentRecord[];
   engines: EngineInfo[];
+  assistantChannelId: string | null;
   taskCounts: Record<string, number>;
   activeNav: ActiveNav;
   sseConnected: boolean;
@@ -27,6 +28,7 @@ export function Sidebar({
   channels,
   agents,
   engines,
+  assistantChannelId,
   taskCounts,
   activeNav,
   sseConnected,
@@ -37,9 +39,17 @@ export function Sidebar({
   onOpenEngines,
 }: SidebarProps) {
   const readyCount = engines.filter((e) => e.available && e.authenticated).length;
+  const assistant = agents.find((a) => a.isAssistant) ?? null;
+  const projectChannels = channels.filter((c) => !c.isDirect && c.name !== "assistant");
+  const workerAgents = agents.filter((a) => !a.isAssistant);
+
+  const isAssistantActive =
+    Boolean(assistantChannelId) &&
+    activeNav.kind === "channel" &&
+    activeNav.channelId === assistantChannelId;
 
   return (
-    <aside className="w-[208px] shrink-0 bg-[#FAFAFA] border-r border-[#E5E5E7] flex flex-col justify-between text-[13px] select-none">
+    <aside className="w-[204px] shrink-0 bg-[#FAFAFA] border-r border-[#E5E5E7] flex flex-col justify-between text-[13px] select-none">
       <div className="p-3 space-y-5 overflow-y-auto flex-1 min-h-0">
         {/* Brand Header */}
         <div className="flex items-center justify-between px-1.5 pt-0.5">
@@ -59,7 +69,30 @@ export function Sidebar({
           />
         </div>
 
-        {/* Channels Section */}
+        {/* Pinned Top: Chief Assistant */}
+        {assistant && assistantChannelId && (
+          <div>
+            <button
+              type="button"
+              onClick={() => onSelectChannel(assistantChannelId)}
+              className={`w-full flex items-center justify-between px-2.5 py-2 rounded-md text-left transition cursor-pointer ${
+                isAssistantActive
+                  ? "bg-[#FFFFFF] border border-[#E5E5E7] font-medium text-[#141416] shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
+                  : "border border-transparent text-[#141416] hover:bg-[#F4F4F5]"
+              }`}
+            >
+              <span className="flex items-center gap-2 truncate min-w-0">
+                <AgentStatusDot status={assistant.status} />
+                <span className="truncate">{assistant.name}</span>
+              </span>
+              <span className="text-[11px] font-mono text-[#787880] ml-2 shrink-0">
+                {assistant.engine}
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* Project Channels Section */}
         <div>
           <div className="px-2 mb-1 flex items-center justify-between text-[11px] text-[#787880]">
             <span>频道</span>
@@ -74,16 +107,12 @@ export function Sidebar({
           </div>
 
           <div className="space-y-0.5">
-            {channels.length === 0 ? (
-              <button
-                type="button"
-                onClick={onNewChannel}
-                className="w-full px-2 py-1.5 rounded-md text-left text-[12px] text-[#787880] hover:text-[#141416] hover:bg-[#F4F4F5] transition cursor-pointer"
-              >
-                + 新建第一个频道
-              </button>
+            {projectChannels.length === 0 ? (
+              <div className="px-2 py-1 text-[11.5px] text-[#787880]">
+                跟助手对话即可自动创建
+              </div>
             ) : (
-              channels.map((ch) => {
+              projectChannels.map((ch) => {
                 const isActive =
                   (activeNav.kind === "channel" || activeNav.kind === "edit-channel") &&
                   activeNav.channelId === ch.id;
@@ -116,10 +145,10 @@ export function Sidebar({
           </div>
         </div>
 
-        {/* Agents Section */}
+        {/* Specialist Teammates Section */}
         <div>
           <div className="px-2 mb-1 flex items-center justify-between text-[11px] text-[#787880]">
-            <span>Agents</span>
+            <span>团队成员</span>
             <button
               type="button"
               onClick={onNewAgent}
@@ -131,16 +160,12 @@ export function Sidebar({
           </div>
 
           <div className="space-y-0.5">
-            {agents.length === 0 ? (
-              <button
-                type="button"
-                onClick={onNewAgent}
-                className="w-full px-2 py-1.5 rounded-md text-left text-[12px] text-[#787880] hover:text-[#141416] hover:bg-[#F4F4F5] transition cursor-pointer"
-              >
-                + 创建第一个 Agent
-              </button>
+            {workerAgents.length === 0 ? (
+              <div className="px-2 py-1 text-[11.5px] text-[#787880]">
+                暂无成员
+              </div>
             ) : (
-              agents.map((ag) => {
+              workerAgents.map((ag) => {
                 const isActive = activeNav.kind === "agents" && activeNav.agentId === ag.id;
                 return (
                   <button
@@ -179,7 +204,7 @@ export function Sidebar({
               : "border border-transparent text-[#52525B] hover:text-[#141416] hover:bg-[#F4F4F5]"
           }`}
         >
-          <span>本地引擎连接</span>
+          <span>本地引擎</span>
           <span className="font-mono text-[11px] text-[#787880]">{readyCount} 就绪</span>
         </button>
         <div

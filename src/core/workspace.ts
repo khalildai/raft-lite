@@ -214,6 +214,79 @@ export function ensureCliBinDir(homeDir: string, cliEntryPath: string): string {
   return binDir;
 }
 
+export interface AgentCliAuthInfo {
+  agentId: string;
+  url: string;
+  token: string;
+}
+
+/**
+ * Creates a per-agent CLI wrapper (`~/.raftlite/agent-bin/<agentId>/raftlite`) backed by a `0600`
+ * auth file (`~/.raftlite/agent-tokens/<agentId>.json`). This guarantees that even when an engine
+ * (such as DeepSeek Harness `dsh`) strips custom `RAFTLITE_*` environment variables inside its
+ * shell subprocesses, `raftlite` still authenticates strictly as that specific Agent and never
+ * falls back to `runtime.json`'s human `ownerToken`.
+ */
+export function writeAgentCliWrapper(
+  homeDir: string,
+  cliEntryPath: string,
+  auth: AgentCliAuthInfo,
+): { binDir: string; wrapperPath: string; authFilePath: string } {
+  const safeId = auth.agentId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const tokensDir = join(homeDir, "agent-tokens");
+  mkdirSync(tokensDir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(tokensDir, 0o700);
+  } catch {
+    // Ignore on platforms without POSIX chmod
+  }
+
+  const authFilePath = join(tokensDir, `${safeId}.json`);
+  writeFileSync(authFilePath, JSON.stringify(auth, null, 2) + "\n", {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  try {
+    chmodSync(authFilePath, 0o600);
+  } catch {
+    // Ignore on platforms without POSIX chmod
+  }
+
+  const binDir = join(homeDir, "agent-bin", safeId);
+  mkdirSync(binDir, { recursive: true, mode: 0o700 });
+  const wrapperPath = join(binDir, "raftlite");
+  const escDouble = (s: string) => s.replace(/(["\\$`])/g, "\\$1");
+  const script = [
+    "#!/usr/bin/env sh",
+    `RAFTLITE_AGENT_AUTH_FILE="${escDouble(authFilePath)}" exec "${escDouble(process.execPath)}" "${escDouble(resolve(cliEntryPath))}" "$@"`,
+    "",
+  ].join("\n");
+  writeFileSync(wrapperPath, script, { encoding: "utf8", mode: 0o755 });
+  chmodSync(wrapperPath, 0o755);
+  return { binDir, wrapperPath, authFilePath };
+}
+
+export function readAgentCliAuthInfo(authFilePath: string): AgentCliAuthInfo | null {
+  if (!authFilePath || !existsSync(authFilePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(authFilePath, "utf8")) as Partial<AgentCliAuthInfo>;
+    if (
+      typeof parsed.agentId === "string" &&
+      typeof parsed.url === "string" &&
+      typeof parsed.token === "string"
+    ) {
+      return {
+        agentId: parsed.agentId,
+        url: parsed.url,
+        token: parsed.token,
+      };
+    }
+  } catch {
+    // Ignore malformed auth file
+  }
+  return null;
+}
+
 export function ensureDir(dirPath: string): string {
   const full = expandPath(dirPath);
   mkdirSync(dirname(full), { recursive: true });

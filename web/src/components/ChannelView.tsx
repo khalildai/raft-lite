@@ -26,6 +26,7 @@ interface ChannelViewProps {
   taskLogs: TaskLogRecord[];
   taskLogsLoading: boolean;
   onOpenEditChannel: () => void;
+  onConfigureAssistant?: () => void;
   onSelectTask: (taskId: string | null) => void;
   onSendMessage: (content: string, taskId?: string) => Promise<void>;
   onCreateTask: (input: {
@@ -97,6 +98,7 @@ export function ChannelView({
   taskLogs,
   taskLogsLoading,
   onOpenEditChannel,
+  onConfigureAssistant,
   onSelectTask,
   onSendMessage,
   onCreateTask,
@@ -380,93 +382,153 @@ export function ChannelView({
     return tasksBySourceSeq.get(msg.seq) ?? null;
   };
 
+  const isAssistantRoom = Boolean(channel.isDirect || channel.name === "assistant");
+  const primaryAssistant = memberAgents.find((a) => a.isAssistant) ?? memberAgents[0] ?? null;
+
   return (
     <main className="flex-1 flex min-w-0 bg-[#FFFFFF]">
       {/* Left/Center Main Pane */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* 48px Channel Header */}
         <header className="h-[48px] shrink-0 px-5 border-b border-[#E5E5E7] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
-            <span className="font-medium text-sm text-[#141416] truncate">
-              <span className="font-mono text-[#787880] mr-0.5">#</span>{" "}
-              {channel.name}
-            </span>
+          {isAssistantRoom ? (
+            <>
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="font-medium text-sm text-[#141416] truncate">
+                  {primaryAssistant?.name || "助手"}
+                </span>
+                <span className="font-mono text-[11px] text-[#787880] truncate">
+                  全局主助手 · {primaryAssistant?.engine ?? "local"}
+                  {primaryAssistant?.model ? ` (${primaryAssistant.model})` : ""}
+                </span>
+              </div>
+              {onConfigureAssistant && (
+                <button
+                  type="button"
+                  onClick={onConfigureAssistant}
+                  className="px-2.5 py-1 rounded border border-[#E5E5E7] text-xs text-[#52525B] hover:text-[#141416] hover:bg-[#F4F4F5] transition cursor-pointer"
+                >
+                  配置助手
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="flex items-center gap-3.5 min-w-0">
+                <span className="font-medium text-sm text-[#141416] truncate">
+                  <span className="font-mono text-[#787880] mr-0.5">#</span>{" "}
+                  {channel.name}
+                </span>
 
-            {/* 对话 / 任务 Toggle */}
-            <div className="flex items-center gap-1 text-xs shrink-0">
-              <button
-                type="button"
-                onClick={() => setTab("chat")}
-                className={`px-2.5 py-1 rounded transition cursor-pointer ${
-                  tab === "chat"
-                    ? "bg-[#FAFAFA] border border-[#E5E5E7] font-medium text-[#141416]"
-                    : "border border-transparent text-[#787880] hover:text-[#141416]"
-                }`}
-              >
-                对话
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab("tasks")}
-                className={`px-2.5 py-1 rounded transition cursor-pointer ${
-                  tab === "tasks"
-                    ? "bg-[#FAFAFA] border border-[#E5E5E7] font-medium text-[#141416]"
-                    : "border border-transparent text-[#787880] hover:text-[#141416]"
-                }`}
-              >
-                任务 <span className="font-mono">{tasks.length}</span>
-              </button>
-            </div>
+                {/* 对话 / 任务 Toggle */}
+                <div className="flex items-center gap-1 text-xs shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setTab("chat")}
+                    className={`px-2.5 py-1 rounded transition cursor-pointer ${
+                      tab === "chat"
+                        ? "bg-[#FAFAFA] border border-[#E5E5E7] font-medium text-[#141416]"
+                        : "border border-transparent text-[#787880] hover:text-[#141416]"
+                    }`}
+                  >
+                    对话
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab("tasks")}
+                    className={`px-2.5 py-1 rounded transition cursor-pointer ${
+                      tab === "tasks"
+                        ? "bg-[#FAFAFA] border border-[#E5E5E7] font-medium text-[#141416]"
+                        : "border border-transparent text-[#787880] hover:text-[#141416]"
+                    }`}
+                  >
+                    任务 <span className="font-mono">{tasks.length}</span>
+                  </button>
+                </div>
 
-            {/* Edit Members Button */}
-            <button
-              type="button"
-              onClick={onOpenEditChannel}
-              className="px-2 py-0.5 rounded border border-[#E5E5E7] text-[11px] text-[#52525B] hover:text-[#141416] hover:bg-[#F4F4F5] transition shrink-0 cursor-pointer"
-            >
-              成员 <span className="font-mono">{channel.agentIds.length}</span>
-            </button>
-          </div>
+                {/* Edit Members Button */}
+                <button
+                  type="button"
+                  onClick={onOpenEditChannel}
+                  className="px-2 py-0.5 rounded border border-[#E5E5E7] text-[11px] text-[#52525B] hover:text-[#141416] hover:bg-[#F4F4F5] transition shrink-0 cursor-pointer"
+                >
+                  成员 <span className="font-mono">{channel.agentIds.length}</span>
+                </button>
+              </div>
 
-          <div className="flex items-center gap-3 text-xs shrink-0">
-            {channel.workdir && (
-              <span
-                title={channel.workdir}
-                className="font-mono text-[#787880] max-w-[260px] truncate hidden sm:inline"
-              >
-                {channel.workdir}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => openNewTaskModal()}
-              className="px-2.5 py-1 rounded-md bg-[#141416] text-[#FFFFFF] hover:bg-[#27272A] font-medium transition cursor-pointer"
-            >
-              新建任务
-            </button>
-          </div>
+              <div className="flex items-center gap-3 text-xs shrink-0">
+                {channel.workdir && (
+                  <span
+                    title={channel.workdir}
+                    className="font-mono text-[#787880] max-w-[260px] truncate hidden sm:inline"
+                  >
+                    {channel.workdir}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openNewTaskModal()}
+                  className="px-2.5 py-1 rounded-md bg-[#141416] text-[#FFFFFF] hover:bg-[#27272A] font-medium transition cursor-pointer"
+                >
+                  新建任务
+                </button>
+              </div>
+            </>
+          )}
         </header>
 
         {/* ================================================================= */}
         {/* TAB 1: CHAT MODE                                                  */}
         {/* ================================================================= */}
-        {tab === "chat" ? (
+        {tab === "chat" || isAssistantRoom ? (
           <>
             <div
               ref={msgContainerRef}
               className="flex-1 overflow-y-auto px-6 py-5 space-y-5"
             >
               {messages.length === 0 ? (
-                <div className="py-12 max-w-lg mx-auto text-center space-y-2 text-xs text-[#787880]">
-                  <div className="text-sm font-medium text-[#141416]">
-                    #{channel.name} 频道已就绪
+                isAssistantRoom ? (
+                  <div className="py-12 max-w-lg mx-auto space-y-4 text-xs">
+                    <div className="space-y-1">
+                      <div className="text-sm font-medium text-[#141416]">
+                        直接告诉主助手你想组建什么团队或推进什么任务
+                      </div>
+                      <p className="text-[#787880] leading-relaxed">
+                        主助手拥有全局管理权限，可自动扫描本机引擎、创建不同职责的 Agent、新建项目频道并拆解跟进任务。
+                      </p>
+                    </div>
+                    <div className="space-y-2">
+                      {[
+                        "查看我电脑上已就绪的引擎，创建一个研发 Agent、新建一个项目频道并在里面建一个初始任务",
+                        "汇报当前所有频道、团队成员状态和未完成任务概览",
+                        "帮我配齐一个架构师 + 研发 + 测试的三人协作频道",
+                      ].map((prompt) => (
+                        <button
+                          key={prompt}
+                          type="button"
+                          onClick={() => {
+                            setDraft(prompt);
+                            textareaRef.current?.focus();
+                          }}
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-[#E5E5E7] bg-[#FAFAFA] hover:bg-[#F4F4F5] text-left text-[#141416] transition cursor-pointer"
+                        >
+                          {prompt}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <p className="leading-relaxed">
-                    {memberAgents.length > 0
-                      ? `本频道已有 ${memberAgents.map((a) => `${a.name} (@${a.handle})`).join("、")}。输入 @ 点名即可让对应 Agent 介入分析或认领任务。`
-                      : "当前频道尚未添加成员 Agent，可点击上方「成员 0」勾选加入频道的 Agents。"}
-                  </p>
-                </div>
+                ) : (
+                  <div className="py-12 max-w-lg mx-auto text-center space-y-2 text-xs text-[#787880]">
+                    <div className="text-sm font-medium text-[#141416]">
+                      #{channel.name} 频道已就绪
+                    </div>
+                    <p className="leading-relaxed">
+                      {memberAgents.length > 0
+                        ? `本频道已有 ${memberAgents.map((a) => `${a.name} (@${a.handle})`).join("、")}。输入 @ 点名即可让对应 Agent 介入分析或认领任务。`
+                        : "当前频道尚未添加成员 Agent，可让主助手拉人或点击上方「成员 0」勾选加入。"}
+                    </p>
+                  </div>
+                )
               ) : (
                 messages.map((msg) => {
                   const linkedTask = resolveLinkedTask(msg);

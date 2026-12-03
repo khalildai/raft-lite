@@ -141,10 +141,12 @@ export interface ModelOption {
 }
 
 export interface EngineInfo {
-  id: string;           // e.g. 'claude', 'codex', 'kimi', 'opencode'
-  name: string;         // e.g. 'Claude Code'
+  id: string;           // e.g. 'claude', 'codex', 'kimi', 'opencode', 'dsh'
+  name: string;         // e.g. 'Claude Code', 'DeepSeek Harness'
   available: boolean;   // binary installed on machine
   authenticated: boolean;
+  hasApiKey?: boolean;  // true if an API key is configured in ~/.raftlite/secrets.json
+  apiKeyEnv?: string;   // e.g. 'DEEPSEEK_API_KEY'
   version?: string;
   binaryPath?: string;
   statusNote?: string;  // human-readable status note
@@ -182,6 +184,7 @@ export interface EngineSession {
 export interface EngineHost {
   listEngines(refresh?: boolean): Promise<EngineInfo[]>;
   listModels(engineId: string): Promise<ModelOption[]>;
+  setEngineApiKey?(engineId: string, apiKey: string | null): Promise<EngineInfo | null>;
   openSession(options: EngineSessionOpenOptions, callbacks: EngineSessionCallbacks): Promise<EngineSession>;
 }
 

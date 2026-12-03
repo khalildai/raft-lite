@@ -89,7 +89,7 @@ async function startServer(args: string[]): Promise<void> {
   const homeDir = resolveHomeDir(homeOverride);
   const store = new RaftLiteStore(homeDir);
   const eventBus = new RealtimeEventBus();
-  const engineHost = createOarEngineHost();
+  const engineHost = createOarEngineHost({ homeDir });
   const ownerToken = `sk_owner_${randomBytes(24).toString("hex")}`;
 
   const selfFilePath = fileURLToPath(import.meta.url);

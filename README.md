@@ -102,7 +102,7 @@
         └── MEMORY.md        # Agent 跨会话自主沉淀的持久记忆索引
 ```
 
-延伸阅读：[产品定位与设计护栏 (`docs/POSITIONING.md`)](./docs/POSITIONING.md) · [系统架构详解 (`docs/ARCHITECTURE.md`)](./docs/ARCHITECTURE.md)
+延伸阅读：[产品定位与设计护栏 (`docs/POSITIONING.md`)](./docs/POSITIONING.md) · [系统架构详解 (`docs/ARCHITECTURE.md`)](./docs/ARCHITECTURE.md) · [核心模块说明（As-Built） (`docs/CORE_MODULES.md`)](./docs/CORE_MODULES.md)
 
 ---
 

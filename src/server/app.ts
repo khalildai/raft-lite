@@ -207,12 +207,29 @@ export function createApp(deps: AppDeps): Hono {
     return c.json({ models });
   });
 
+  app.post("/api/engines/:id/credentials", async (c) => {
+    const engineId = c.req.param("id");
+    const body = await readJson<{ apiKey?: string | null }>(c);
+    if (!body) {
+      return jsonError(c, 400, "Invalid JSON body");
+    }
+    if (!engineHost.setEngineApiKey) {
+      return jsonError(c, 400, "Engine host does not support setting API keys");
+    }
+    const updated = await engineHost.setEngineApiKey(engineId, body.apiKey ?? null);
+    if (!updated) {
+      return jsonError(c, 404, `未知引擎 "${engineId}"`);
+    }
+    return c.json({ ok: true, engine: updated });
+  });
+
   app.post("/api/assistant/setup", async (c) => {
     const body = await readJson<{
       name?: string;
       handle?: string;
       engine?: string;
       model?: string | null;
+      apiKey?: string | null;
       workdir?: string;
       rolePrompt?: string;
     }>(c);
@@ -221,8 +238,13 @@ export function createApp(deps: AppDeps): Hono {
         c,
         400,
         "Assistant engine is required",
-        "请选择本机可用的 AI 引擎（如 claude、codex、kimi、opencode）。",
+        "请选择本机可用的 AI 引擎（如 dsh、claude、codex、kimi、opencode）。",
       );
+    }
+    const engineId = body.engine.trim();
+
+    if (typeof body.apiKey === "string" && body.apiKey.trim() && engineHost.setEngineApiKey) {
+      await engineHost.setEngineApiKey(engineId, body.apiKey.trim());
     }
 
     let validatedWorkdir: string | undefined;
@@ -235,22 +257,31 @@ export function createApp(deps: AppDeps): Hono {
     }
 
     const prevAssistant = store.getAssistantAgent(false);
-    if (prevAssistant && prevAssistant.engine !== body.engine.trim()) {
+    if (prevAssistant) {
       await coordinator.resetAgentSession(prevAssistant.id);
+    }
+
+    // If model was omitted, pick the engine's default model when available
+    let resolvedModel = body.model;
+    if (resolvedModel === undefined || resolvedModel === "") {
+      const models = await engineHost.listModels(engineId).catch(() => []);
+      const def = models.find((m) => m.isDefault) ?? models[0];
+      resolvedModel = def?.id ?? null;
     }
 
     const { assistant, channel } = store.setupAssistant({
       name: body.name,
       handle: body.handle,
-      engine: body.engine.trim(),
-      model: body.model,
+      engine: engineId,
+      model: resolvedModel,
       workdir: validatedWorkdir,
       rolePrompt: body.rolePrompt,
     });
     const enriched = enrichAgent(assistant);
     eventBus.emit({ type: "agent:upserted", agent: enriched });
     eventBus.emit({ type: "channel:upserted", channel });
-    return c.json({ assistant: enriched, channel });
+    const engines = await engineHost.listEngines(false);
+    return c.json({ assistant: enriched, channel, engines });
   });
 
   app.get("/api/agents", (c) => {

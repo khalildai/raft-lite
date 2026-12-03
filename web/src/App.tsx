@@ -180,8 +180,16 @@ export function App() {
         setAgents(data.agents);
         setEngines(data.engines);
 
-        if (data.agents.length === 0) {
+        const hasAssistant = data.agents.some((a) => a.isAssistant);
+        const targetAssistantChannel =
+          data.assistantChannelId ??
+          data.channels.find((c) => c.isDirect || c.name === "assistant")?.id ??
+          null;
+
+        if (!hasAssistant) {
           setActiveNav({ kind: "onboarding" });
+        } else if (targetAssistantChannel) {
+          setActiveNav({ kind: "channel", channelId: targetAssistantChannel });
         } else if (data.channels.length > 0) {
           setActiveNav({ kind: "channel", channelId: data.channels[0].id });
         } else {
@@ -646,6 +654,7 @@ export function App() {
     if (activeNav.kind === "channel") {
       const ch = channels.find((c) => c.id === activeNav.channelId);
       if (ch) {
+        const assistantAgent = agents.find((a) => a.isAssistant) ?? null;
         return (
           <ChannelView
             channel={ch}
@@ -656,6 +665,7 @@ export function App() {
             taskLogs={selectedTaskId ? logsByTask[selectedTaskId] ?? [] : []}
             taskLogsLoading={selectedTaskId !== null && taskLogsLoadingId === selectedTaskId}
             onOpenEditChannel={() => setActiveNav({ kind: "edit-channel", channelId: ch.id })}
+            onConfigureAssistant={() => setActiveNav({ kind: "onboarding" })}
             onSelectTask={setSelectedTaskId}
             onSendMessage={(content, taskId) => handleSendMessage(ch.id, content, taskId)}
             onCreateTask={(input) => handleCreateTask(ch.id, input)}
@@ -667,45 +677,58 @@ export function App() {
 
     return (
       <OnboardingView
-        agents={agents}
         engines={engines}
-        onCreateAgent={() => {
-          setInitialAgentEngineId(null);
-          setActiveNav({ kind: "agents", agentId: null });
+        onSetupAssistant={async (input) => {
+          const res = await api.setupAssistant(input);
+          upsertAgentState(res.assistant);
+          upsertChannelState(res.channel);
+          if (res.engines) setEngines(res.engines);
+          setActiveNav({ kind: "channel", channelId: res.channel.id });
         }}
-        onCreateChannel={() => setActiveNav({ kind: "new-channel" })}
-        onOpenEngines={() => setActiveNav({ kind: "engines" })}
+        onRefreshEngines={async () => {
+          const list = await api.listEngines(true);
+          setEngines(list);
+          return list;
+        }}
       />
     );
   };
 
+  const assistantAgent = agents.find((a) => a.isAssistant) ?? null;
+  const assistantChannel =
+    channels.find((c) => c.isDirect || c.name === "assistant") ?? null;
+  const showSidebar = Boolean(assistantAgent) && activeNav.kind !== "onboarding";
+
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-[#FFFFFF] text-[#141416]">
-      <Sidebar
-        channels={channels}
-        agents={agents}
-        engines={engines}
-        taskCounts={taskCounts}
-        activeNav={activeNav}
-        sseConnected={sseConnected}
-        onSelectChannel={(channelId) => {
-          setSelectedTaskId(null);
-          setActiveNav({ kind: "channel", channelId });
-        }}
-        onNewChannel={() => {
-          setSelectedTaskId(null);
-          setActiveNav({ kind: "new-channel" });
-        }}
-        onSelectAgent={(agentId) => {
-          setInitialAgentEngineId(null);
-          setActiveNav({ kind: "agents", agentId });
-        }}
-        onNewAgent={() => {
-          setInitialAgentEngineId(null);
-          setActiveNav({ kind: "agents", agentId: null });
-        }}
-        onOpenEngines={() => setActiveNav({ kind: "engines" })}
-      />
+      {showSidebar && (
+        <Sidebar
+          channels={channels}
+          agents={agents}
+          engines={engines}
+          assistantChannelId={assistantChannel?.id ?? null}
+          taskCounts={taskCounts}
+          activeNav={activeNav}
+          sseConnected={sseConnected}
+          onSelectChannel={(channelId) => {
+            setSelectedTaskId(null);
+            setActiveNav({ kind: "channel", channelId });
+          }}
+          onNewChannel={() => {
+            setSelectedTaskId(null);
+            setActiveNav({ kind: "new-channel" });
+          }}
+          onSelectAgent={(agentId) => {
+            setInitialAgentEngineId(null);
+            setActiveNav({ kind: "agents", agentId });
+          }}
+          onNewAgent={() => {
+            setInitialAgentEngineId(null);
+            setActiveNav({ kind: "agents", agentId: null });
+          }}
+          onOpenEngines={() => setActiveNav({ kind: "engines" })}
+        />
+      )}
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
         {globalError && (

@@ -1,5 +1,5 @@
 import { renderCliManual } from "../core/agentGuide.ts";
-import { readRuntimeInfo } from "../core/workspace.ts";
+import { readAgentCliAuthInfo, readRuntimeInfo } from "../core/workspace.ts";
 import type {
   AgentRecord,
   ChannelRecord,
@@ -328,11 +328,25 @@ export async function runAgentCli(
     return 0;
   }
 
-  // Auto-discover endpoint & bearer token: env vars first, then ~/.raftlite/runtime.json
+  // Auto-discover endpoint & bearer token:
+  // 1. Explicit RAFTLITE_URL / RAFTLITE_TOKEN env vars
+  // 2. Per-agent wrapper auth file (RAFTLITE_AGENT_AUTH_FILE) — NEVER falls back to ownerToken!
+  // 3. Human local CLI fallback: ~/.raftlite/runtime.json
   let baseUrl = (env.RAFTLITE_URL ?? "").trim().replace(/\/+$/, "");
   let token = (env.RAFTLITE_TOKEN ?? "").trim();
+  const agentAuthFile = (env.RAFTLITE_AGENT_AUTH_FILE ?? "").trim();
 
-  if (!baseUrl || !token) {
+  if (agentAuthFile) {
+    const agentAuth = readAgentCliAuthInfo(agentAuthFile);
+    if (agentAuth) {
+      if (!baseUrl && agentAuth.url) {
+        baseUrl = agentAuth.url.trim().replace(/\/+$/, "");
+      }
+      if (!token && agentAuth.token) {
+        token = agentAuth.token.trim();
+      }
+    }
+  } else if (!baseUrl || !token) {
     const runtime = readRuntimeInfo(env.RAFTLITE_HOME);
     if (runtime) {
       if (!baseUrl && runtime.url) {

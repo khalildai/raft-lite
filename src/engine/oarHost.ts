@@ -11,6 +11,8 @@ import {
   UnsupportedOptionError,
   userShellEnvironment,
 } from "@botiverse/oar";
+import { ENGINE_API_KEY_ENV, LocalSecretStore } from "../core/secrets.ts";
+import { resolveHomeDir } from "../core/workspace.ts";
 import type {
   EngineHost,
   EngineInfo,
@@ -22,11 +24,11 @@ import type {
 } from "../shared/types.ts";
 
 const PRIORITY_ORDER = [
+  "dsh",
   "claude",
   "codex",
   "kimi",
   "opencode",
-  "dsh",
   "qwen",
   "qoder",
   "grok",
@@ -63,7 +65,11 @@ function refusedOptions(runtime: Runtime, install: AvailableInstallation): Reado
 function isReplaceableResumeError(err: unknown): boolean {
   if (err instanceof UnsupportedOptionError) return true;
   const name = (err as Error)?.name ?? "";
-  return name === "SessionNotFoundError" || /not found|no such session|cannot resume/i.test(String(err));
+  return (
+    name === "SessionNotFoundError" ||
+    name === "ResumeCwdError" ||
+    /not found|no such session|cannot resume|lives in .* resumes it only there/i.test(String(err))
+  );
 }
 
 function inlineEnvFallbackNote(env: Record<string, string>): string {
@@ -122,7 +128,23 @@ export function classifyToolStep(toolName: string, rawInput?: string): { stepKin
   return { stepKind: "tool", detail: `${toolName}: ${summary}`.slice(0, 96) };
 }
 
-export function createOarEngineHost(registry: RuntimeRegistry = defaultRuntimes): EngineHost {
+export interface OarEngineHostOptions {
+  registry?: RuntimeRegistry;
+  homeDir?: string;
+}
+
+export function createOarEngineHost(
+  optsOrRegistry: OarEngineHostOptions | RuntimeRegistry = {},
+): EngineHost {
+  const isRegistry = typeof (optsOrRegistry as RuntimeRegistry).list === "function";
+  const registry = isRegistry
+    ? (optsOrRegistry as RuntimeRegistry)
+    : ((optsOrRegistry as OarEngineHostOptions).registry ?? defaultRuntimes);
+  const homeDir = isRegistry
+    ? resolveHomeDir()
+    : resolveHomeDir((optsOrRegistry as OarEngineHostOptions).homeDir);
+  const secretStore = new LocalSecretStore(homeDir);
+
   const lastExecutable = new Map<string, ExecutableInstallation>();
   let cachedEngines: EngineInfo[] | null = null;
   let inflightScan: Promise<EngineInfo[]> | null = null;
@@ -136,7 +158,6 @@ export function createOarEngineHost(registry: RuntimeRegistry = defaultRuntimes)
           for (const [k, v] of Object.entries(snapshot.env)) {
             if (typeof v === "string") clean[k] = v;
           }
-          // Populate PATH onto process.env so OAR's binary lookups find Homebrew & ~/.local/bin
           if (clean.PATH && !process.env.RAFTLITE_SKIP_SHELL_ENV) {
             process.env.PATH = `${clean.PATH}:${process.env.PATH ?? ""}`;
           }
@@ -147,6 +168,24 @@ export function createOarEngineHost(registry: RuntimeRegistry = defaultRuntimes)
       );
     }
     return shellEnvPromise;
+  }
+
+  function resolveApiKeyEnvName(runtime: Runtime): string | undefined {
+    const declared = runtime.credentials?.env?.find((e) => e.secret)?.name;
+    return declared ?? ENGINE_API_KEY_ENV[runtime.id];
+  }
+
+  async function buildProbeEnv(engineId: string): Promise<Record<string, string>> {
+    const shellEnv = await getShellEnv();
+    const cleanProc: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) {
+      if (typeof v === "string") cleanProc[k] = v;
+    }
+    return {
+      ...shellEnv,
+      ...cleanProc,
+      ...secretStore.buildEngineEnv(engineId, homeDir),
+    };
   }
 
   async function probeRuntime(runtime: Runtime): Promise<InstallationSnapshot | undefined> {
@@ -194,29 +233,38 @@ export function createOarEngineHost(registry: RuntimeRegistry = defaultRuntimes)
 
   async function inspectOne(runtime: Runtime): Promise<EngineInfo> {
     const name = runtime.brand?.name ?? runtime.id;
+    const apiKeyEnv = resolveApiKeyEnvName(runtime);
+    const hasApiKey = secretStore.hasEngineApiKey(runtime.id);
     const found = await probeRuntime(runtime);
+
     if (!found || found.kind !== "available") {
       return {
         id: runtime.id,
         name,
         available: false,
         authenticated: false,
+        hasApiKey,
+        ...(apiKeyEnv ? { apiKeyEnv } : {}),
         statusNote: found?.kind === "unsupported" ? `版本不兼容: ${found.reason}` : "未安装",
         models: [],
       };
     }
 
     const rawVersion = found.via === "executable" ? found.version : undefined;
-    const version = rawVersion ? /\d+(?:\.\d+)+/.exec(rawVersion)?.[0] ?? rawVersion : undefined;
+    const version = rawVersion ? /\d+(?:\.\d+)+(?:-rc\.\d+|-alpha\.\d+)?/.exec(rawVersion)?.[0] ?? rawVersion : undefined;
     const binaryPath = found.via === "executable" ? found.command : undefined;
+    const probeEnv = await buildProbeEnv(runtime.id);
 
-    // Query auth status & models in parallel with bounded timeouts
     const [auth, modelRes] = await Promise.all([
       runtime.authStatus
         ? withTimeout(runtime.authStatus(found, { timeoutMs: 4500 }), 5000, undefined)
         : Promise.resolve(undefined),
       runtime.listModels
-        ? withTimeout(runtime.listModels(found, { timeoutMs: 5000 }), 5500, undefined)
+        ? withTimeout(
+            runtime.listModels(found, { timeoutMs: 8000, env: probeEnv } as Parameters<NonNullable<Runtime["listModels"]>>[1]),
+            8500,
+            undefined,
+          )
         : Promise.resolve(undefined),
     ]);
 
@@ -232,14 +280,22 @@ export function createOarEngineHost(registry: RuntimeRegistry = defaultRuntimes)
         : [];
 
     const authenticated =
-      auth?.kind === "logged_in" ? true : auth?.kind === "logged_out" ? false : models.length > 0 || !runtime.authStatus;
+      hasApiKey
+        ? true
+        : auth?.kind === "logged_in"
+          ? true
+          : auth?.kind === "logged_out" || modelRes?.kind === "unauthenticated"
+            ? false
+            : models.length > 0 || !runtime.authStatus;
 
     let statusNote = "本地 CLI · 已就绪";
-    if (auth?.kind === "logged_in") {
+    if (hasApiKey) {
+      statusNote = `本地 CLI · 已配置本机密钥 (${apiKeyEnv ?? "API_KEY"})`;
+    } else if (auth?.kind === "logged_in") {
       const plan = auth.account?.plan ? ` (${auth.account.plan})` : "";
       statusNote = `本地 CLI · 已登录${plan}`;
-    } else if (auth?.kind === "logged_out") {
-      statusNote = "已安装 · 待登录";
+    } else if (auth?.kind === "logged_out" || modelRes?.kind === "unauthenticated") {
+      statusNote = apiKeyEnv ? `已安装 · 需配置 ${apiKeyEnv} 或登录` : "已安装 · 待登录";
     }
 
     return {
@@ -247,6 +303,8 @@ export function createOarEngineHost(registry: RuntimeRegistry = defaultRuntimes)
       name,
       available: true,
       authenticated,
+      hasApiKey,
+      ...(apiKeyEnv ? { apiKeyEnv } : {}),
       ...(version ? { version } : {}),
       ...(binaryPath ? { binaryPath } : {}),
       statusNote,
@@ -256,7 +314,6 @@ export function createOarEngineHost(registry: RuntimeRegistry = defaultRuntimes)
 
   async function scanAll(): Promise<EngineInfo[]> {
     const list = await Promise.all(orderedRuntimeList().map((rt) => inspectOne(rt)));
-    // Sort available & authenticated first
     list.sort((a, b) => {
       const scoreA = (a.available ? 2 : 0) + (a.authenticated ? 1 : 0);
       const scoreB = (b.available ? 2 : 0) + (b.authenticated ? 1 : 0);
@@ -280,7 +337,12 @@ export function createOarEngineHost(registry: RuntimeRegistry = defaultRuntimes)
       const runtime = registry.require(engineId);
       const found = await probeRuntime(runtime);
       if (!found || found.kind !== "available" || !runtime.listModels) return [];
-      const res = await withTimeout(runtime.listModels(found, { timeoutMs: 8000 }), 8500, undefined);
+      const probeEnv = await buildProbeEnv(engineId);
+      const res = await withTimeout(
+        runtime.listModels(found, { timeoutMs: 8000, env: probeEnv } as Parameters<NonNullable<Runtime["listModels"]>>[1]),
+        8500,
+        undefined,
+      );
       if (!res || res.kind !== "ok") return [];
       return res.models
         .filter((m) => !m.disabled)
@@ -289,6 +351,26 @@ export function createOarEngineHost(registry: RuntimeRegistry = defaultRuntimes)
           name: m.displayName ?? m.id,
           ...(m.default ? { isDefault: true } : {}),
         }));
+    },
+
+    async setEngineApiKey(engineId: string, apiKey: string | null): Promise<EngineInfo | null> {
+      let runtime: Runtime;
+      try {
+        runtime = registry.require(engineId);
+      } catch {
+        return null;
+      }
+      secretStore.setEngineApiKey(engineId, apiKey);
+      const refreshed = await inspectOne(runtime);
+      if (cachedEngines) {
+        cachedEngines = cachedEngines.map((e) => (e.id === engineId ? refreshed : e));
+        cachedEngines.sort((a, b) => {
+          const scoreA = (a.available ? 2 : 0) + (a.authenticated ? 1 : 0);
+          const scoreB = (b.available ? 2 : 0) + (b.authenticated ? 1 : 0);
+          return scoreB - scoreA;
+        });
+      }
+      return refreshed;
     },
 
     async openSession(
@@ -302,14 +384,14 @@ export function createOarEngineHost(registry: RuntimeRegistry = defaultRuntimes)
         throw new Error(`本地未检测到引擎 "${options.engine}"，请先安装对应 CLI。`);
       }
 
+      const secretEnv = secretStore.buildEngineEnv(options.engine, homeDir);
       const mergedEnv: Record<string, string> = {};
-      for (const [k, v] of Object.entries({ ...shellEnv, ...process.env, ...options.env })) {
+      for (const [k, v] of Object.entries({ ...shellEnv, ...process.env, ...secretEnv, ...options.env })) {
         if (typeof v === "string" && k !== "CLAUDECODE") {
           mergedEnv[k] = v;
         }
       }
       mergedEnv.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1";
-      // Prepend our CLI bin dir ahead of login-shell PATH so `raftlite` always resolves
       if (options.env.PATH) {
         mergedEnv.PATH = `${options.env.PATH}:${shellEnv.PATH ?? process.env.PATH ?? ""}`;
       }
