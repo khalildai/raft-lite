@@ -25,7 +25,7 @@ interface PendingChannelWake {
 interface AgentRuntimeSlot {
   token: string;
   session: EngineSession | null;
-  sessionKey: string | null; // `${engine}::${model ?? ""}::${cwd}`
+  sessionKey: string | null;
   activeChannelId: string | null;
   turnRunning: boolean;
   status: AgentStatus;
@@ -67,6 +67,7 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
   function getOrCreateSlot(agentId: string): AgentRuntimeSlot {
     let slot = slots.get(agentId);
     if (!slot) {
+      const persisted = store.getAgent(agentId, false);
       const token = `sk_agent_${randomBytes(18).toString("hex")}`;
       slot = {
         token,
@@ -74,9 +75,9 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
         sessionKey: null,
         activeChannelId: null,
         turnRunning: false,
-        status: "idle",
+        status: persisted?.status === "error" ? "error" : "idle",
         activityDetail: null,
-        lastError: null,
+        lastError: persisted?.lastError ?? null,
         pendingByChannel: new Map(),
         coalesceTimer: null,
         watchdogTimer: null,
@@ -97,7 +98,7 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
     slot.status = status;
     slot.activityDetail = activityDetail;
     slot.lastError = lastError;
-    store.updateAgentStatus(agentId, status);
+    store.updateAgentStatus(agentId, status, lastError);
     eventBus.emit({
       type: "agent:status",
       agentId,
@@ -130,7 +131,9 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
 
   function isInternalCliStep(stepKind: StepKind, detail: string): boolean {
     if (stepKind !== "bash") return false;
-    return /\braftlite\s+(read|send|task)\b/.test(detail);
+    return /\braftlite\s+(read|send|task|overview|status|engine|agent|channel|search|manual)\b/.test(
+      detail,
+    );
   }
 
   async function flushNextWake(agentId: string): Promise<void> {
@@ -294,7 +297,6 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
         count: (prev?.count ?? 0) + 1,
       });
 
-      // If agent is currently running a turn on the SAME channel, try steering/queuing live
       if (slot.turnRunning && slot.session && slot.activeChannelId === req.channelId) {
         const channel = store.getChannel(req.channelId);
         if (channel) {
@@ -315,7 +317,6 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
       }
 
       if (slot.turnRunning) {
-        // Queued for another channel; will flush automatically when current turn ends
         return;
       }
 
@@ -340,6 +341,31 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
       return slot.token;
     },
 
+    /**
+     * Aborts the currently running turn (if any) and clears pending wakes WITHOUT wiping
+     * the agent's persisted `sessionId` or `MEMORY.md`.
+     */
+    async stopAgentTurn(agentId: string): Promise<boolean> {
+      const slot = slots.get(agentId);
+      if (!slot) {
+        store.updateAgentStatus(agentId, "idle", null);
+        return false;
+      }
+      if (slot.coalesceTimer) {
+        clearTimeout(slot.coalesceTimer);
+        slot.coalesceTimer = null;
+      }
+      clearWatchdog(slot);
+      slot.pendingByChannel.clear();
+      const wasRunning = slot.turnRunning;
+      slot.turnRunning = false;
+      if (slot.session && wasRunning) {
+        await slot.session.abort().catch(() => undefined);
+      }
+      setStatus(agentId, slot, "idle", null, null);
+      return wasRunning;
+    },
+
     async resetAgentSession(agentId: string): Promise<void> {
       const slot = slots.get(agentId);
       if (slot) {
@@ -353,21 +379,26 @@ export function createAgentCoordinator(opts: CoordinatorOptions): AgentCoordinat
           slot.sessionKey = null;
         }
         setStatus(agentId, slot, "idle", null, null);
+      } else {
+        store.updateAgentStatus(agentId, "idle", null);
       }
       store.updateAgentSession(agentId, null);
-      store.updateAgentStatus(agentId, "idle");
     },
 
     getAgentLiveState(agentId: string) {
+      const persisted = store.getAgent(agentId, false);
       const slot = slots.get(agentId);
       if (!slot) {
-        const ag = store.getAgent(agentId, false);
-        return { status: ag?.status ?? "idle", activityDetail: null, lastError: null };
+        return {
+          status: persisted?.status ?? "idle",
+          activityDetail: null,
+          lastError: persisted?.lastError ?? null,
+        };
       }
       return {
         status: slot.status,
         activityDetail: slot.activityDetail,
-        lastError: slot.lastError,
+        lastError: slot.lastError ?? persisted?.lastError ?? null,
       };
     },
 

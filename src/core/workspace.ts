@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 
 export function resolveHomeDir(override?: string): string {
   const raw = override || process.env.RAFTLITE_HOME || join(homedir(), ".raftlite");
@@ -14,13 +14,87 @@ export function expandPath(inputPath: string): string {
   return resolve(trimmed);
 }
 
+const BLOCKED_SYSTEM_PATHS = new Set([
+  "/",
+  "/System",
+  "/Library",
+  "/etc",
+  "/private/etc",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/var/root",
+]);
+
+function isSubPathOrEqual(candidate: string, targetRoot: string): boolean {
+  const normCandidate = resolve(candidate);
+  const normRoot = resolve(targetRoot);
+  return normCandidate === normRoot || normCandidate.startsWith(normRoot + sep);
+}
+
+/**
+ * Hardware-level local path safety boundary: prevents accidentally binding `/` or sensitive
+ * credential stores (`~/.ssh`, `~/.aws`, `~/.gnupg`, Keychains) as an agent or channel workdir.
+ */
+export function validateSafeWorkdir(
+  rawPath: string,
+): { ok: true; path: string } | { ok: false; error: string; hint: string } {
+  if (!rawPath || !rawPath.trim()) {
+    return {
+      ok: false,
+      error: "工作目录路径不能为空。",
+      hint: "请提供一个具体的本地项目目录路径，例如 ~/Workspace/my-project。",
+    };
+  }
+  const full = expandPath(rawPath);
+  if (BLOCKED_SYSTEM_PATHS.has(full)) {
+    return {
+      ok: false,
+      error: `安全拦截：禁止将系统敏感根目录 "${full}" 设为工作目录。`,
+      hint: "请指定具体的项目子目录（如 ~/Workspace/my-project），避免暴露整机系统文件。",
+    };
+  }
+
+  const home = homedir();
+  const sensitiveUserDirs = [
+    join(home, ".ssh"),
+    join(home, ".gnupg"),
+    join(home, ".aws"),
+    join(home, ".kube"),
+    join(home, ".config", "gcloud"),
+    join(home, "Library", "Keychains"),
+  ];
+  for (const sens of sensitiveUserDirs) {
+    if (isSubPathOrEqual(full, sens)) {
+      return {
+        ok: false,
+        error: `安全拦截：禁止将本地密钥凭证目录 "${full}" 设为 Agent 工作目录。`,
+        hint: "请改用代码仓库目录或 ~/.raftlite 下的专属工作空间目录。",
+      };
+    }
+  }
+
+  return { ok: true, path: full };
+}
+
 export function normalizeHandle(raw: string): string {
-  const cleaned = raw.trim().replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9_-]/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
+  const cleaned = raw
+    .trim()
+    .replace(/^@+/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
   return cleaned || `agent-${Date.now().toString(36)}`;
 }
 
 export function normalizeChannelName(raw: string): string {
-  const cleaned = raw.trim().replace(/^#+/, "").toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9_\u4e00-\u9fa5-]/g, "");
+  const cleaned = raw
+    .trim()
+    .replace(/^#+/, "")
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^a-z0-9_\u4e00-\u9fa5-]/g, "");
   return cleaned || `channel-${Date.now().toString(36)}`;
 }
 
@@ -28,7 +102,13 @@ export function agentHomeDir(homeDir: string, handle: string): string {
   return join(homeDir, "agents", handle);
 }
 
-export function ensureAgentFiles(homeDir: string, handle: string, name: string, rolePrompt?: string): void {
+export function ensureAgentFiles(
+  homeDir: string,
+  handle: string,
+  name: string,
+  rolePrompt?: string,
+  isAssistant = false,
+): void {
   const dir = agentHomeDir(homeDir, handle);
   mkdirSync(dir, { recursive: true });
   mkdirSync(join(dir, "notes"), { recursive: true });
@@ -37,18 +117,28 @@ export function ensureAgentFiles(homeDir: string, handle: string, name: string, 
   if (rolePrompt !== undefined) {
     writeFileSync(rolePath, rolePrompt.trim() + "\n", "utf8");
   } else if (!existsSync(rolePath)) {
-    writeFileSync(
-      rolePath,
-      `你是 ${name} (@${handle})。\n- 围绕自己的职责直接解决问题，回复简短清晰。\n- 涉及实际修改或验证工作时，先认领或创建任务再动手。\n`,
-      "utf8",
-    );
+    const defaultRole = isAssistant
+      ? [
+          `你是 "${name}" (@${handle})，本工作台的全局主助手（参谋长与团队管家）。`,
+          `- 协助用户盘点本机可用引擎、招募配置不同职责的 Agent、按项目创建频道并拉人入群、拆解并指派任务、巡检各频道进度。`,
+          `- 新建 Agent 前先执行 \`raftlite engine list\` 确认本机真实已就绪的引擎与模型，为每位队友编写清晰具体的职责准则。`,
+          `- 回复保持极简直接；涉及删除 Agent 或删除频道等不可逆操作时，必须先向用户确认。`,
+        ].join("\n")
+      : [
+          `你是 ${name} (@${handle})。`,
+          `- 围绕自己的职责直接解决问题，回复简短清晰。`,
+          `- 涉及实际修改或验证工作时，先认领或创建任务再动手。`,
+        ].join("\n");
+    writeFileSync(rolePath, defaultRole + "\n", "utf8");
   }
 
   const memPath = join(dir, "MEMORY.md");
   if (!existsSync(memPath)) {
     writeFileSync(
       memPath,
-      `# ${name} 持久记忆索引\n\n## 项目约定\n- 暂无记录。\n\n## 近期经验\n- 暂无记录。\n`,
+      isAssistant
+        ? `# ${name} 全局记忆索引\n\n## 用户偏好与常用目录\n- 暂无记录。\n\n## 团队编组经验\n- 暂无记录。\n`
+        : `# ${name} 持久记忆索引\n\n## 项目约定\n- 暂无记录。\n\n## 近期经验\n- 暂无记录。\n`,
       "utf8",
     );
   }
@@ -72,10 +162,44 @@ export function readAgentMemory(homeDir: string, handle: string, maxChars = 1638
   return raw.length > maxChars ? raw.slice(0, maxChars) + "\n...(truncated)" : raw;
 }
 
-/**
- * Writes `<homeDir>/bin/raftlite` wrapper script so child agent processes can run `raftlite ...` directly.
- * Supports both compiled JS (`dist/cli/main.js`) and direct Node 24 TypeScript (`src/cli/main.ts`).
- */
+export interface RuntimeConnectionInfo {
+  url: string;
+  ownerToken: string;
+  pid: number;
+  startedAt: number;
+}
+
+export function writeRuntimeInfo(homeDir: string, info: RuntimeConnectionInfo): void {
+  mkdirSync(homeDir, { recursive: true });
+  const file = join(homeDir, "runtime.json");
+  writeFileSync(file, JSON.stringify(info, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+  try {
+    chmodSync(file, 0o600);
+  } catch {
+    // Ignore on platforms without POSIX chmod
+  }
+}
+
+export function readRuntimeInfo(homeDir?: string): RuntimeConnectionInfo | null {
+  const dir = resolveHomeDir(homeDir);
+  const file = join(dir, "runtime.json");
+  if (!existsSync(file)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as Partial<RuntimeConnectionInfo>;
+    if (typeof parsed.url === "string" && typeof parsed.ownerToken === "string") {
+      return {
+        url: parsed.url,
+        ownerToken: parsed.ownerToken,
+        pid: Number(parsed.pid ?? 0),
+        startedAt: Number(parsed.startedAt ?? 0),
+      };
+    }
+  } catch {
+    // Ignore malformed runtime.json
+  }
+  return null;
+}
+
 export function ensureCliBinDir(homeDir: string, cliEntryPath: string): string {
   const binDir = join(homeDir, "bin");
   mkdirSync(binDir, { recursive: true });

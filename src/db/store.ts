@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  agentHomeDir,
   ensureAgentFiles,
   expandPath,
   normalizeChannelName,
@@ -16,6 +17,7 @@ import type {
   AgentStatus,
   ChannelRecord,
   MessageRecord,
+  SearchHit,
   SenderKind,
   StepKind,
   TaskLogRecord,
@@ -31,17 +33,20 @@ CREATE TABLE IF NOT EXISTS agents (
   id             TEXT PRIMARY KEY,
   handle         TEXT NOT NULL UNIQUE,
   name           TEXT NOT NULL,
+  is_assistant   INTEGER NOT NULL DEFAULT 0,
   engine         TEXT NOT NULL,
   model          TEXT,
   workdir        TEXT NOT NULL,
   session_id     TEXT,
   status         TEXT NOT NULL DEFAULT 'idle',
+  last_error     TEXT,
   created_at     INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS channels (
   id             TEXT PRIMARY KEY,
   name           TEXT NOT NULL UNIQUE,
+  is_direct      INTEGER NOT NULL DEFAULT 0,
   workdir        TEXT,
   task_seq       INTEGER NOT NULL DEFAULT 0,
   created_at     INTEGER NOT NULL
@@ -80,6 +85,26 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS ix_messages_channel_seq ON messages(channel_id, seq);
 
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+  content,
+  content='messages',
+  content_rowid='seq',
+  tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ai AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid, content) VALUES (new.seq, new.content);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_messages_fts_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.seq, old.content);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_messages_fts_au AFTER UPDATE OF content ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.seq, old.content);
+  INSERT INTO messages_fts(rowid, content) VALUES (new.seq, new.content);
+END;
+
 CREATE TABLE IF NOT EXISTS task_logs (
   id             INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id        TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
@@ -92,6 +117,16 @@ CREATE TABLE IF NOT EXISTS task_logs (
 CREATE INDEX IF NOT EXISTS ix_task_logs_task ON task_logs(task_id, id);
 `;
 
+function buildSnippet(text: string, query: string, maxLen = 120): string {
+  const oneLine = text.replace(/\s+/g, " ").trim();
+  if (oneLine.length <= maxLen) return oneLine;
+  const idx = oneLine.toLowerCase().indexOf(query.toLowerCase());
+  if (idx < 0) return oneLine.slice(0, maxLen) + "…";
+  const start = Math.max(0, idx - Math.floor((maxLen - query.length) / 2));
+  const slice = oneLine.slice(start, start + maxLen);
+  return `${start > 0 ? "…" : ""}${slice}${start + maxLen < oneLine.length ? "…" : ""}`;
+}
+
 export class RaftLiteStore {
   readonly db: DatabaseSync;
   readonly homeDir: string;
@@ -102,6 +137,35 @@ export class RaftLiteStore {
     mkdirSync(dirname(dbPath), { recursive: true });
     this.db = new DatabaseSync(dbPath);
     this.db.exec(SCHEMA_SQL);
+    this.runMigrations();
+  }
+
+  private runMigrations(): void {
+    const agentCols = new Set(
+      (this.db.prepare("PRAGMA table_info(agents)").all() as { name: string }[]).map((c) => c.name),
+    );
+    if (!agentCols.has("is_assistant")) {
+      this.db.exec("ALTER TABLE agents ADD COLUMN is_assistant INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!agentCols.has("last_error")) {
+      this.db.exec("ALTER TABLE agents ADD COLUMN last_error TEXT");
+    }
+
+    const channelCols = new Set(
+      (this.db.prepare("PRAGMA table_info(channels)").all() as { name: string }[]).map((c) => c.name),
+    );
+    if (!channelCols.has("is_direct")) {
+      this.db.exec("ALTER TABLE channels ADD COLUMN is_direct INTEGER NOT NULL DEFAULT 0");
+    }
+
+    // Backfill FTS index if messages already existed prior to FTS creation
+    const msgCount = (this.db.prepare("SELECT COUNT(*) AS c FROM messages").get() as { c: number }).c;
+    if (msgCount > 0) {
+      const ftsCount = (this.db.prepare("SELECT COUNT(*) AS c FROM messages_fts").get() as { c: number }).c;
+      if (ftsCount === 0) {
+        this.db.exec("INSERT INTO messages_fts(messages_fts) VALUES ('rebuild')");
+      }
+    }
   }
 
   close(): void {
@@ -109,27 +173,95 @@ export class RaftLiteStore {
   }
 
   // ==========================================================================
-  // Agents
+  // Agents & Primary Assistant
   // ==========================================================================
 
   listAgents(includeFiles = true): AgentRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM agents ORDER BY created_at ASC")
+      .prepare("SELECT * FROM agents ORDER BY is_assistant DESC, created_at ASC")
       .all() as Record<string, unknown>[];
     return rows.map((r) => this.hydrateAgent(r, includeFiles));
   }
 
   getAgent(idOrHandle: string, includeFiles = true): AgentRecord | null {
-    const clean = idOrHandle.replace(/^@+/, "");
+    const clean = idOrHandle.trim().replace(/^@+/, "");
     const row = this.db
-      .prepare("SELECT * FROM agents WHERE id = ? OR handle = ? LIMIT 1")
-      .get(clean, clean.toLowerCase()) as Record<string, unknown> | undefined;
+      .prepare("SELECT * FROM agents WHERE id = ? OR handle = ? OR name = ? LIMIT 1")
+      .get(clean, clean.toLowerCase(), clean) as Record<string, unknown> | undefined;
     return row ? this.hydrateAgent(row, includeFiles) : null;
+  }
+
+  getAssistantAgent(includeFiles = true): AgentRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM agents WHERE is_assistant = 1 ORDER BY created_at ASC LIMIT 1")
+      .get() as Record<string, unknown> | undefined;
+    return row ? this.hydrateAgent(row, includeFiles) : null;
+  }
+
+  /**
+   * Creates or updates the workspace's single Primary Assistant agent and ensures
+   * its dedicated `#assistant` home channel exists and includes the assistant.
+   */
+  setupAssistant(input: {
+    name?: string;
+    handle?: string;
+    engine: string;
+    model?: string | null;
+    workdir?: string;
+    rolePrompt?: string;
+  }): { assistant: AgentRecord; channel: ChannelRecord } {
+    const existing = this.getAssistantAgent(true);
+    let assistant: AgentRecord;
+    if (existing) {
+      assistant = this.updateAgent(existing.id, {
+        name: input.name ?? existing.name,
+        engine: input.engine,
+        model: input.model !== undefined ? input.model : existing.model,
+        workdir: input.workdir ?? existing.workdir,
+        ...(input.rolePrompt !== undefined ? { rolePrompt: input.rolePrompt } : {}),
+      })!;
+    } else {
+      const handle = normalizeHandle(input.handle || "assistant");
+      const defaultDir = input.workdir ? expandPath(input.workdir) : agentHomeDir(this.homeDir, handle);
+      assistant = this.createAgent({
+        name: input.name?.trim() || "助手",
+        handle,
+        isAssistant: true,
+        engine: input.engine,
+        model: input.model ?? null,
+        workdir: defaultDir,
+        rolePrompt: input.rolePrompt,
+      });
+    }
+    const channel = this.ensureAssistantChannel(assistant.id);
+    return { assistant, channel };
+  }
+
+  ensureAssistantChannel(assistantId: string): ChannelRecord {
+    const existing = this.getChannel("assistant");
+    if (existing) {
+      if (!existing.isDirect) {
+        this.db.prepare("UPDATE channels SET is_direct = 1 WHERE id = ?").run(existing.id);
+      }
+      if (!existing.agentIds.includes(assistantId)) {
+        this.setChannelAgents(existing.id, [...existing.agentIds, assistantId]);
+      }
+      return this.getChannel(existing.id)!;
+    }
+
+    const id = `ch_${randomUUID().slice(0, 8)}`;
+    const now = Date.now();
+    this.db
+      .prepare("INSERT INTO channels (id, name, is_direct, workdir, task_seq, created_at) VALUES (?, 'assistant', 1, NULL, 0, ?)")
+      .run(id, now);
+    this.setChannelAgents(id, [assistantId]);
+    return this.getChannel(id)!;
   }
 
   createAgent(input: {
     name: string;
     handle?: string;
+    isAssistant?: boolean;
     engine: string;
     model?: string | null;
     workdir: string;
@@ -142,16 +274,32 @@ export class RaftLiteStore {
     while (this.getAgent(handle, false)) {
       handle = `${baseHandle}-${suffix++}`;
     }
+    const isAssistant = Boolean(input.isAssistant);
+    if (isAssistant) {
+      this.db.prepare("UPDATE agents SET is_assistant = 0 WHERE is_assistant = 1").run();
+    }
     const now = Date.now();
-    const workdir = expandPath(input.workdir || process.cwd());
+    const workdir = expandPath(input.workdir || agentHomeDir(this.homeDir, handle));
     this.db
       .prepare(
-        `INSERT INTO agents (id, handle, name, engine, model, workdir, session_id, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, 'idle', ?)`,
+        `INSERT INTO agents (id, handle, name, is_assistant, engine, model, workdir, session_id, status, last_error, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 'idle', NULL, ?)`,
       )
-      .run(id, handle, input.name.trim(), input.engine.trim(), input.model || null, workdir, now);
+      .run(
+        id,
+        handle,
+        input.name.trim(),
+        isAssistant ? 1 : 0,
+        input.engine.trim(),
+        input.model || null,
+        workdir,
+        now,
+      );
 
-    ensureAgentFiles(this.homeDir, handle, input.name.trim(), input.rolePrompt);
+    ensureAgentFiles(this.homeDir, handle, input.name.trim(), input.rolePrompt, isAssistant);
+    if (isAssistant) {
+      this.ensureAssistantChannel(id);
+    }
     return this.getAgent(id, true)!;
   }
 
@@ -160,6 +308,7 @@ export class RaftLiteStore {
     patch: {
       name?: string;
       handle?: string;
+      isAssistant?: boolean;
       engine?: string;
       model?: string | null;
       workdir?: string;
@@ -173,19 +322,36 @@ export class RaftLiteStore {
     const nextEngine = patch.engine !== undefined ? patch.engine.trim() : existing.engine;
     const nextModel = patch.model !== undefined ? patch.model || null : existing.model;
     const nextWorkdir = patch.workdir !== undefined ? expandPath(patch.workdir) : existing.workdir;
-    // Reset session if engine changed so the new engine starts cleanly
+    const nextIsAssistant = patch.isAssistant !== undefined ? patch.isAssistant : Boolean(existing.isAssistant);
     const nextSessionId = nextEngine !== existing.engine ? null : existing.sessionId;
+    const nextError = nextEngine !== existing.engine ? null : (existing.lastError ?? null);
+
+    if (nextIsAssistant && !existing.isAssistant) {
+      this.db.prepare("UPDATE agents SET is_assistant = 0 WHERE is_assistant = 1").run();
+    }
 
     this.db
       .prepare(
         `UPDATE agents
-         SET name = ?, engine = ?, model = ?, workdir = ?, session_id = ?
+         SET name = ?, is_assistant = ?, engine = ?, model = ?, workdir = ?, session_id = ?, last_error = ?
          WHERE id = ?`,
       )
-      .run(nextName, nextEngine, nextModel, nextWorkdir, nextSessionId, existing.id);
+      .run(
+        nextName,
+        nextIsAssistant ? 1 : 0,
+        nextEngine,
+        nextModel,
+        nextWorkdir,
+        nextSessionId,
+        nextError,
+        existing.id,
+      );
 
     if (patch.rolePrompt !== undefined) {
       writeAgentRole(this.homeDir, existing.handle, patch.rolePrompt);
+    }
+    if (nextIsAssistant) {
+      this.ensureAssistantChannel(existing.id);
     }
     return this.getAgent(existing.id, true);
   }
@@ -194,8 +360,18 @@ export class RaftLiteStore {
     this.db.prepare("UPDATE agents SET session_id = ? WHERE id = ?").run(sessionId, agentId);
   }
 
-  updateAgentStatus(agentId: string, status: AgentStatus): void {
-    this.db.prepare("UPDATE agents SET status = ? WHERE id = ?").run(status, agentId);
+  updateAgentStatus(agentId: string, status: AgentStatus, lastError?: string | null): void {
+    if (lastError !== undefined) {
+      this.db
+        .prepare("UPDATE agents SET status = ?, last_error = ? WHERE id = ?")
+        .run(status, lastError, agentId);
+    } else {
+      this.db.prepare("UPDATE agents SET status = ? WHERE id = ?").run(status, agentId);
+    }
+  }
+
+  updateAgentError(agentId: string, lastError: string | null): void {
+    this.db.prepare("UPDATE agents SET last_error = ? WHERE id = ?").run(lastError, agentId);
   }
 
   deleteAgent(id: string): boolean {
@@ -209,11 +385,13 @@ export class RaftLiteStore {
       id: String(row.id),
       handle,
       name: String(row.name),
+      isAssistant: Number(row.is_assistant ?? 0) === 1,
       engine: String(row.engine),
       model: row.model ? String(row.model) : null,
       workdir: String(row.workdir),
       sessionId: row.session_id ? String(row.session_id) : null,
       status: (row.status as AgentStatus) || "idle",
+      lastError: row.last_error ? String(row.last_error) : null,
       rolePrompt: includeFiles ? readAgentRole(this.homeDir, handle) : undefined,
       memoryPreview: includeFiles ? readAgentMemory(this.homeDir, handle, 4096) : undefined,
       createdAt: Number(row.created_at),
@@ -226,7 +404,7 @@ export class RaftLiteStore {
 
   listChannels(): ChannelRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM channels ORDER BY created_at ASC")
+      .prepare("SELECT * FROM channels ORDER BY is_direct DESC, created_at ASC")
       .all() as Record<string, unknown>[];
     return rows.map((r) => this.hydrateChannel(r));
   }
@@ -239,7 +417,31 @@ export class RaftLiteStore {
     return row ? this.hydrateChannel(row) : null;
   }
 
-  createChannel(input: { name: string; workdir?: string | null; agentIds?: string[] }): ChannelRecord {
+  isAgentInChannel(channelId: string, agentId: string): boolean {
+    const row = this.db
+      .prepare("SELECT 1 AS ok FROM channel_agents WHERE channel_id = ? AND agent_id = ? LIMIT 1")
+      .get(channelId, agentId) as { ok: number } | undefined;
+    return Boolean(row);
+  }
+
+  listChannelsForAgent(agentId: string): ChannelRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT c.* FROM channels c
+         JOIN channel_agents ca ON ca.channel_id = c.id
+         WHERE ca.agent_id = ?
+         ORDER BY c.is_direct DESC, c.created_at ASC`,
+      )
+      .all(agentId) as Record<string, unknown>[];
+    return rows.map((r) => this.hydrateChannel(r));
+  }
+
+  createChannel(input: {
+    name: string;
+    isDirect?: boolean;
+    workdir?: string | null;
+    agentIds?: string[];
+  }): ChannelRecord {
     const id = `ch_${randomUUID().slice(0, 8)}`;
     const baseName = normalizeChannelName(input.name);
     let name = baseName;
@@ -250,8 +452,10 @@ export class RaftLiteStore {
     const workdir = input.workdir ? expandPath(input.workdir) : null;
     const now = Date.now();
     this.db
-      .prepare("INSERT INTO channels (id, name, workdir, task_seq, created_at) VALUES (?, ?, ?, 0, ?)")
-      .run(id, name, workdir, now);
+      .prepare(
+        "INSERT INTO channels (id, name, is_direct, workdir, task_seq, created_at) VALUES (?, ?, ?, ?, 0, ?)",
+      )
+      .run(id, name, input.isDirect ? 1 : 0, workdir, now);
 
     if (input.agentIds?.length) {
       this.setChannelAgents(id, input.agentIds);
@@ -280,6 +484,7 @@ export class RaftLiteStore {
   }
 
   setChannelAgents(channelId: string, agentIds: string[]): void {
+    const uniqueIds = [...new Set(agentIds)];
     const currentSeq = this.getLatestChannelSeq(channelId);
     const existingRows = this.db
       .prepare("SELECT agent_id, last_read_seq FROM channel_agents WHERE channel_id = ?")
@@ -290,7 +495,7 @@ export class RaftLiteStore {
     const insert = this.db.prepare(
       "INSERT OR IGNORE INTO channel_agents (channel_id, agent_id, last_read_seq) VALUES (?, ?, ?)",
     );
-    for (const agentId of agentIds) {
+    for (const agentId of uniqueIds) {
       insert.run(channelId, agentId, cursorMap.get(agentId) ?? currentSeq);
     }
   }
@@ -301,7 +506,7 @@ export class RaftLiteStore {
         `SELECT a.* FROM agents a
          JOIN channel_agents ca ON ca.agent_id = a.id
          WHERE ca.channel_id = ?
-         ORDER BY a.created_at ASC`,
+         ORDER BY a.is_assistant DESC, a.created_at ASC`,
       )
       .all(channelId) as Record<string, unknown>[];
     return rows.map((r) => this.hydrateAgent(r, false));
@@ -320,6 +525,7 @@ export class RaftLiteStore {
     return {
       id,
       name: String(row.name),
+      isDirect: Number(row.is_direct ?? 0) === 1,
       workdir: row.workdir ? String(row.workdir) : null,
       taskSeq: Number(row.task_seq),
       agentIds: memberRows.map((m) => m.agent_id),
@@ -328,7 +534,7 @@ export class RaftLiteStore {
   }
 
   // ==========================================================================
-  // Messages & Read Cursors (including Held-Draft freshness check)
+  // Messages, Read Cursors & Full-Text Search (FTS5 + LIKE fallback)
   // ==========================================================================
 
   getLatestChannelSeq(channelId: string): number {
@@ -356,10 +562,6 @@ export class RaftLiteStore {
       .run(channelId, agentId, seq);
   }
 
-  /**
-   * Returns messages from others in `channelId` strictly newer than the agent's `last_read_seq`.
-   * Powers the Held-Draft freshness gate so agents don't speak over unread messages.
-   */
   getUnseenMessagesForAgent(channelId: string, agentId: string): MessageRecord[] {
     const cursor = this.getAgentReadCursor(channelId, agentId);
     const rows = this.db
@@ -425,18 +627,89 @@ export class RaftLiteStore {
     return rows.map((r) => this.hydrateMessage(r));
   }
 
+  searchMessages(params: {
+    query: string;
+    channelIds?: string[];
+    limit?: number;
+  }): SearchHit[] {
+    const q = params.query.trim();
+    if (!q) return [];
+    const limit = Math.min(Math.max(params.limit ?? 20, 1), 100);
+    if (params.channelIds && params.channelIds.length === 0) return [];
+
+    const channelFilterSql =
+      params.channelIds && params.channelIds.length > 0
+        ? `AND m.channel_id IN (${params.channelIds.map(() => "?").join(", ")})`
+        : "";
+    const channelArgs = params.channelIds ?? [];
+
+    let rows: Record<string, unknown>[] = [];
+    // Trigram FTS5 requires >= 3 characters per token
+    if (q.length >= 3) {
+      const ftsSafe = `"${q.replaceAll('"', '""')}"`;
+      try {
+        rows = this.db
+          .prepare(
+            `SELECT m.*, c.name AS channel_name
+             FROM messages_fts f
+             JOIN messages m ON m.seq = f.rowid
+             JOIN channels c ON c.id = m.channel_id
+             WHERE messages_fts MATCH ? ${channelFilterSql}
+             ORDER BY m.seq DESC
+             LIMIT ?`,
+          )
+          .all(ftsSafe, ...channelArgs, limit) as Record<string, unknown>[];
+      } catch {
+        rows = [];
+      }
+    }
+
+    if (rows.length === 0) {
+      rows = this.db
+        .prepare(
+          `SELECT m.*, c.name AS channel_name
+           FROM messages m
+           JOIN channels c ON c.id = m.channel_id
+           WHERE m.content LIKE ? ${channelFilterSql}
+           ORDER BY m.seq DESC
+           LIMIT ?`,
+        )
+        .all(`%${q}%`, ...channelArgs, limit) as Record<string, unknown>[];
+    }
+
+    return rows.map((r) => {
+      const msg = this.hydrateMessage(r);
+      return {
+        seq: msg.seq,
+        channelId: msg.channelId,
+        channelName: String(r.channel_name),
+        senderKind: msg.senderKind,
+        senderId: msg.senderId,
+        senderName: msg.senderName,
+        senderHandle: msg.senderHandle,
+        content: msg.content,
+        snippet: buildSnippet(msg.content, q),
+        taskId: msg.taskId,
+        createdAt: msg.createdAt,
+      };
+    });
+  }
+
   private hydrateMessage(row: Record<string, unknown>): MessageRecord {
     const senderKind = row.sender_kind as SenderKind;
     const senderId = String(row.sender_id);
     let senderName = senderKind === "human" ? "我" : "系统";
+    let senderHandle = senderKind === "human" ? "me" : "system";
     let senderEngine: string | null = null;
     if (senderKind === "agent") {
       const ag = this.getAgent(senderId, false);
       if (ag) {
         senderName = ag.name;
+        senderHandle = ag.handle;
         senderEngine = ag.engine;
       } else {
         senderName = senderId;
+        senderHandle = senderId;
       }
     }
     const taskId = row.task_id ? String(row.task_id) : null;
@@ -446,6 +719,7 @@ export class RaftLiteStore {
       senderKind,
       senderId,
       senderName,
+      senderHandle,
       senderEngine,
       content: String(row.content),
       taskId,
@@ -505,7 +779,13 @@ export class RaftLiteStore {
 
   getTaskById(id: string): TaskRecord | null {
     const row = this.db
-      .prepare("SELECT * FROM tasks WHERE id = ?")
+      .prepare(
+        `SELECT t.*, c.name AS channel_name, a.handle AS assignee_handle
+         FROM tasks t
+         JOIN channels c ON c.id = t.channel_id
+         LEFT JOIN agents a ON a.id = t.assignee_id
+         WHERE t.id = ?`,
+      )
       .get(id) as Record<string, unknown> | undefined;
     return row ? this.hydrateTask(row) : null;
   }
@@ -515,7 +795,13 @@ export class RaftLiteStore {
     const asNum = Number(raw);
     if (Number.isInteger(asNum) && asNum > 0) {
       const row = this.db
-        .prepare("SELECT * FROM tasks WHERE channel_id = ? AND number = ?")
+        .prepare(
+          `SELECT t.*, c.name AS channel_name, a.handle AS assignee_handle
+           FROM tasks t
+           JOIN channels c ON c.id = t.channel_id
+           LEFT JOIN agents a ON a.id = t.assignee_id
+           WHERE t.channel_id = ? AND t.number = ?`,
+        )
         .get(channelId, asNum) as Record<string, unknown> | undefined;
       if (row) return this.hydrateTask(row);
     }
@@ -524,17 +810,60 @@ export class RaftLiteStore {
 
   listTasks(channelId: string): TaskRecord[] {
     const rows = this.db
-      .prepare("SELECT * FROM tasks WHERE channel_id = ? ORDER BY number DESC")
+      .prepare(
+        `SELECT t.*, c.name AS channel_name, a.handle AS assignee_handle
+         FROM tasks t
+         JOIN channels c ON c.id = t.channel_id
+         LEFT JOIN agents a ON a.id = t.assignee_id
+         WHERE t.channel_id = ?
+         ORDER BY t.number DESC`,
+      )
       .all(channelId) as Record<string, unknown>[];
+    return rows.map((r) => this.hydrateTask(r));
+  }
+
+  listAllTasks(filters?: {
+    channelIds?: string[];
+    status?: TaskStatus;
+    assigneeId?: string;
+  }): TaskRecord[] {
+    if (filters?.channelIds && filters.channelIds.length === 0) return [];
+    const clauses: string[] = ["1 = 1"];
+    const args: (string | number)[] = [];
+    if (filters?.channelIds?.length) {
+      clauses.push(`t.channel_id IN (${filters.channelIds.map(() => "?").join(", ")})`);
+      args.push(...filters.channelIds);
+    }
+    if (filters?.status) {
+      clauses.push("t.status = ?");
+      args.push(filters.status);
+    }
+    if (filters?.assigneeId) {
+      clauses.push("t.assignee_id = ?");
+      args.push(filters.assigneeId);
+    }
+    const rows = this.db
+      .prepare(
+        `SELECT t.*, c.name AS channel_name, a.handle AS assignee_handle
+         FROM tasks t
+         JOIN channels c ON c.id = t.channel_id
+         LEFT JOIN agents a ON a.id = t.assignee_id
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY t.updated_at DESC, t.number DESC`,
+      )
+      .all(...args) as Record<string, unknown>[];
     return rows.map((r) => this.hydrateTask(r));
   }
 
   findActiveTaskForAgent(channelId: string, agentId: string): TaskRecord | null {
     const row = this.db
       .prepare(
-        `SELECT * FROM tasks
-         WHERE channel_id = ? AND assignee_id = ? AND status = 'doing'
-         ORDER BY updated_at DESC LIMIT 1`,
+        `SELECT t.*, c.name AS channel_name, a.handle AS assignee_handle
+         FROM tasks t
+         JOIN channels c ON c.id = t.channel_id
+         LEFT JOIN agents a ON a.id = t.assignee_id
+         WHERE t.channel_id = ? AND t.assignee_id = ? AND t.status = 'doing'
+         ORDER BY t.updated_at DESC LIMIT 1`,
       )
       .get(channelId, agentId) as Record<string, unknown> | undefined;
     return row ? this.hydrateTask(row) : null;
@@ -597,10 +926,12 @@ export class RaftLiteStore {
     return {
       id: String(row.id),
       channelId: String(row.channel_id),
+      channelName: row.channel_name ? String(row.channel_name) : undefined,
       number: Number(row.number),
       title: String(row.title),
       status: row.status as TaskStatus,
       assigneeId: row.assignee_id ? String(row.assignee_id) : null,
+      assigneeHandle: row.assignee_handle ? String(row.assignee_handle) : null,
       sourceSeq: row.source_seq ? Number(row.source_seq) : null,
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),

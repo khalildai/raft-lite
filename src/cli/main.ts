@@ -1,18 +1,34 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createAgentCoordinator } from "../core/coordinator.ts";
 import { RealtimeEventBus } from "../core/eventBus.ts";
-import { resolveHomeDir } from "../core/workspace.ts";
+import { resolveHomeDir, writeRuntimeInfo } from "../core/workspace.ts";
 import { RaftLiteStore } from "../db/store.ts";
 import { createOarEngineHost } from "../engine/oarHost.ts";
-import { createApp } from "../server/app.ts";
+import { createApp, type AppDeps } from "../server/app.ts";
 import { runAgentCli } from "./agentCli.ts";
 
-const AGENT_SUBCOMMANDS = new Set(["read", "send", "task"]);
+const CLI_SUBCOMMANDS = new Set([
+  "overview",
+  "status",
+  "manual",
+  "engine",
+  "engines",
+  "agent",
+  "agents",
+  "channel",
+  "channels",
+  "task",
+  "tasks",
+  "read",
+  "send",
+  "search",
+]);
 
 function openBrowser(url: string): void {
   const cmd =
@@ -56,12 +72,25 @@ function parseStartFlags(args: string[]) {
   return { port, host, noOpen, stopOnStdinClose, homeOverride };
 }
 
+function isStartFlag(arg: string | undefined): boolean {
+  if (!arg) return false;
+  return (
+    arg === "--port" ||
+    arg.startsWith("--port=") ||
+    arg === "--host" ||
+    arg === "--no-open" ||
+    arg === "--stop-on-stdin-close" ||
+    arg === "--home"
+  );
+}
+
 async function startServer(args: string[]): Promise<void> {
   const { port, host, noOpen, stopOnStdinClose, homeOverride } = parseStartFlags(args);
   const homeDir = resolveHomeDir(homeOverride);
   const store = new RaftLiteStore(homeDir);
   const eventBus = new RealtimeEventBus();
   const engineHost = createOarEngineHost();
+  const ownerToken = `sk_owner_${randomBytes(24).toString("hex")}`;
 
   const selfFilePath = fileURLToPath(import.meta.url);
   // Locate built web assets (`dist/web`) relative to either `src/cli/main.ts` or `dist/cli/main.js`
@@ -81,8 +110,7 @@ async function startServer(args: string[]): Promise<void> {
     cliEntryPath: selfFilePath,
   });
 
-  // Seed a default welcome channel if database is brand new and has 0 channels
-  if (store.listChannels().length === 0) {
+  if (process.env.RAFTLITE_SEED_GENERAL === "1" && store.listChannels().length === 0) {
     store.createChannel({
       name: "general",
       workdir: process.cwd(),
@@ -96,7 +124,8 @@ async function startServer(args: string[]): Promise<void> {
     coordinator,
     eventBus,
     staticDir,
-  });
+    ownerToken,
+  } satisfies AppDeps);
 
   const server = serve(
     {
@@ -106,11 +135,12 @@ async function startServer(args: string[]): Promise<void> {
     },
     (info) => {
       boundUrl = `http://${host}:${info.port}`;
-      writeFileSync(
-        join(homeDir, "runtime.json"),
-        JSON.stringify({ url: boundUrl, pid: process.pid, startedAt: Date.now() }, null, 2),
-        "utf8",
-      );
+      writeRuntimeInfo(homeDir, {
+        url: boundUrl,
+        ownerToken,
+        pid: process.pid,
+        startedAt: Date.now(),
+      });
       console.log(`raft-lite running at ${boundUrl}`);
       console.log(`data directory: ${homeDir}`);
       if (!noOpen) {
@@ -144,8 +174,14 @@ async function startServer(args: string[]): Promise<void> {
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
+  const firstNonFlag = argv.find((a) => !a.startsWith("-"));
 
-  if (cmd && AGENT_SUBCOMMANDS.has(cmd)) {
+  if (cmd && CLI_SUBCOMMANDS.has(cmd)) {
+    const code = await runAgentCli(argv, process.env);
+    process.exit(code);
+  }
+
+  if (firstNonFlag && CLI_SUBCOMMANDS.has(firstNonFlag) && !isStartFlag(cmd)) {
     const code = await runAgentCli(argv, process.env);
     process.exit(code);
   }
@@ -155,8 +191,8 @@ async function main(): Promise<void> {
     process.exit(code);
   }
 
-  if (!cmd || cmd === "start" || cmd === "serve") {
-    const rest = cmd ? argv.slice(1) : argv;
+  if (!cmd || cmd === "start" || cmd === "serve" || isStartFlag(cmd)) {
+    const rest = cmd === "start" || cmd === "serve" ? argv.slice(1) : argv;
     await startServer(rest);
     return;
   }
@@ -169,11 +205,16 @@ async function main(): Promise<void> {
         "启动服务:",
         "  raftlite [start] [--port 7420] [--no-open] [--home ~/.raftlite]",
         "",
-        "Agent 协作子命令 (由本地 Agent 进程调用):",
-        "  raftlite read  --channel <#name> [--limit 20]",
-        "  raftlite send  --channel <#name> [--task <num>] [message]",
-        "  raftlite task  create --channel <#name> --title \"...\"",
-        "  raftlite task  update <num> --channel <#name> --status doing|done",
+        "AI-Native 管理与协作 CLI (自动读取 ~/.raftlite/runtime.json，所有命令支持 --json):",
+        "  raftlite overview | status",
+        "  raftlite manual [overview|engine|agent|channel|task|message|search]",
+        "  raftlite engine  list [--refresh] | models <engineId>",
+        "  raftlite agent   list | show <@h> | create | update <@h> | stop <@h> | reset <@h> | delete <@h> [--yes]",
+        "  raftlite channel list | show <#c> | create | update <#c> | delete <#c> [--yes]",
+        "  raftlite task    list [--channel <#c>|--all] | show <num> | create | update <num>",
+        "  raftlite read    [--channel <#c>] [--limit <N>]",
+        "  raftlite send    [--channel <#c>] [--task <num>] [--force] [message...]",
+        "  raftlite search  <query> [--channel <#c>] [--limit <N>]",
       ].join("\n"),
     );
     return;

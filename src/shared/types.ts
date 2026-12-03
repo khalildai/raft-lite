@@ -1,23 +1,25 @@
 /**
- * Shared contracts for Raft Lite V1 across Store, EngineHost, Coordinator, HTTP/SSE API, CLI, and Web UI.
+ * Shared contracts for Raft Lite across Store, EngineHost, Coordinator, HTTP/SSE API, CLI, and Web UI.
  */
 
 export type AgentStatus = "idle" | "working" | "error";
 export type TaskStatus = "todo" | "doing" | "done";
 export type SenderKind = "human" | "agent" | "system";
 export type StepKind = "read" | "edit" | "bash" | "tool" | "note";
+export type CallerScope = "owner" | "assistant" | "worker";
 
 export interface AgentRecord {
   id: string;
   handle: string;       // lowercase slug without '@', e.g. 'ajie'
   name: string;         // display name, e.g. '阿杰'
+  isAssistant?: boolean;// true for the single Chief Assistant agent
   engine: string;       // OAR runtime id, e.g. 'claude' | 'codex' | 'kimi' | 'opencode'
   model: string | null;
   workdir: string;      // default working directory
   sessionId: string | null;
   status: AgentStatus;
   activityDetail?: string | null; // ephemeral live status line, e.g. '$ pnpm vitest run...'
-  lastError?: string | null;
+  lastError?: string | null;      // persisted + live error reason for diagnostics
   rolePrompt?: string;            // loaded from ~/.raftlite/agents/<handle>/ROLE.md
   memoryPreview?: string;         // loaded from ~/.raftlite/agents/<handle>/MEMORY.md
   createdAt: number;
@@ -26,6 +28,7 @@ export interface AgentRecord {
 export interface ChannelRecord {
   id: string;
   name: string;         // channel slug without '#', e.g. 'search-v2'
+  isDirect?: boolean;   // true for 1v1 direct channels such as '#assistant'
   workdir: string | null;
   taskSeq: number;
   agentIds: string[];   // member agent IDs
@@ -35,10 +38,12 @@ export interface ChannelRecord {
 export interface TaskRecord {
   id: string;
   channelId: string;
+  channelName?: string;
   number: number;       // sequential per channel: 1, 2, ...
   title: string;
   status: TaskStatus;
   assigneeId: string | null;
+  assigneeHandle?: string | null;
   sourceSeq: number | null;
   createdAt: number;
   updatedAt: number;
@@ -59,6 +64,7 @@ export interface MessageRecord {
   senderKind: SenderKind;
   senderId: string;     // 'me' for human, agent.id for agent, 'system' for system
   senderName: string;   // resolved display name ('我' or agent.name)
+  senderHandle?: string;
   senderEngine?: string | null;
   content: string;
   taskId: string | null;
@@ -67,10 +73,65 @@ export interface MessageRecord {
   createdAt: number;
 }
 
+export interface SearchHit {
+  seq: number;
+  channelId: string;
+  channelName: string;
+  senderKind: SenderKind;
+  senderId: string;
+  senderName: string;
+  senderHandle?: string;
+  content: string;
+  snippet: string;
+  taskId: string | null;
+  createdAt: number;
+}
+
+export interface OverviewSnapshot {
+  scope: CallerScope;
+  engines: {
+    readyCount: number;
+    readyIds: string[];
+    installedIds: string[];
+    totalCount: number;
+  };
+  assistant: {
+    id: string;
+    handle: string;
+    name: string;
+    engine: string;
+    model: string | null;
+    status: AgentStatus;
+    lastError: string | null;
+    channelId: string | null;
+  } | null;
+  agents: Array<{
+    id: string;
+    handle: string;
+    name: string;
+    isAssistant: boolean;
+    engine: string;
+    model: string | null;
+    workdir: string;
+    status: AgentStatus;
+    activityDetail: string | null;
+    lastError: string | null;
+  }>;
+  channels: Array<{
+    id: string;
+    name: string;
+    isDirect: boolean;
+    workdir: string | null;
+    agentHandles: string[];
+    tasks: { todo: number; doing: number; done: number };
+    latestSeq: number;
+  }>;
+}
+
 export const MAX_AGENT_HOPS = 4;
 
 // ============================================================================
-// Engine Host Contracts (implemented by Track B on top of @botiverse/oar)
+// Engine Host Contracts (implemented on top of @botiverse/oar)
 // ============================================================================
 
 export interface ModelOption {
@@ -125,7 +186,7 @@ export interface EngineHost {
 }
 
 // ============================================================================
-// Coordinator Contract (implemented by Track B, consumed by Track A HTTP/API)
+// Coordinator Contract
 // ============================================================================
 
 export interface WakeRequest {
@@ -145,6 +206,7 @@ export interface AgentCoordinator {
   enqueueWake(req: WakeRequest): void;
   resolveAgentToken(token: string): ActiveAgentTokenContext | null;
   issueStaticAgentToken(agentId: string, triggerHops?: number): string;
+  stopAgentTurn(agentId: string): Promise<boolean>;
   resetAgentSession(agentId: string): Promise<void>;
   getAgentLiveState(agentId: string): { status: AgentStatus; activityDetail: string | null; lastError: string | null };
   shutdown(): Promise<void>;
@@ -158,6 +220,7 @@ export interface BootstrapResponse {
   channels: ChannelRecord[];
   agents: AgentRecord[];
   engines: EngineInfo[];
+  assistantChannelId?: string | null;
 }
 
 export type RealtimeEvent =

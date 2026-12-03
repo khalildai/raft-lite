@@ -45,6 +45,10 @@ class FakeCoordinator implements AgentCoordinator {
     return token;
   }
 
+  async stopAgentTurn(_agentId: string): Promise<boolean> {
+    return false;
+  }
+
   async resetAgentSession(agentId: string): Promise<void> {
     this.resetCalls.push(agentId);
   }
