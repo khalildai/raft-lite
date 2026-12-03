@@ -56,7 +56,7 @@ function renderInlineMentions(text: string, keyPrefix: string): ReactNode[] {
     nodes.push(
       <span
         key={`${keyPrefix}-m-${idx++}`}
-        className="inline-block px-1.5 py-0 rounded bg-[#F4F4F5] text-[#141416] font-medium text-[12.5px] align-baseline"
+        className="inline-block px-1.5 py-0 rounded-[6px] bg-[#F1F3F6] text-[#1E2024] font-mono font-semibold text-[12px] align-baseline"
       >
         {mention}
       </span>,
@@ -86,7 +86,7 @@ function renderBoldAndMentions(text: string, keyPrefix: string): ReactNode[] {
       );
     }
     nodes.push(
-      <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold text-[#141416]">
+      <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold text-[#1E2024]">
         {renderInlineMentions(match[1] ?? "", `${keyPrefix}-bi-${idx}`)}
       </strong>,
     );
@@ -116,7 +116,7 @@ function renderInlineRich(text: string, keyPrefix: string): ReactNode[] {
     nodes.push(
       <code
         key={`${keyPrefix}-c-${idx++}`}
-        className="font-mono text-[12px] px-1.5 py-0.5 rounded bg-[#FAFAFA] border border-[#E5E5E7] text-[#141416]"
+        className="font-mono text-[11.5px] px-1.5 py-0.5 rounded-[6px] bg-[#FFFFFF] border border-[#ECEEF2] text-[#1E2024]"
       >
         {match[1]}
       </code>,
@@ -164,14 +164,12 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       continue;
     }
 
-    // Horizontal rule
     if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
-      blocks.push(<hr key={`hr-${segIdx}-${keySeq++}`} className="border-t border-[#E5E5E7] my-2" />);
+      blocks.push(<hr key={`hr-${segIdx}-${keySeq++}`} className="border-t border-[#ECEEF2] my-2" />);
       i++;
       continue;
     }
 
-    // Heading (# / ## / ###)
     const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
       const level = headingMatch[1]!.length;
@@ -182,7 +180,7 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
             ? "text-[13.5px] font-semibold"
             : "text-[13px] font-semibold";
       blocks.push(
-        <div key={`h-${segIdx}-${keySeq++}`} className={`${sizeCls} text-[#141416] pt-1`}>
+        <div key={`h-${segIdx}-${keySeq++}`} className={`${sizeCls} text-[#1E2024] pt-1`}>
           {renderInlineRich(headingMatch[2]!, `h-${segIdx}-${keySeq}`)}
         </div>,
       );
@@ -190,7 +188,6 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       continue;
     }
 
-    // Markdown Table
     if (isTableRow(line) && i + 1 < lines.length && isTableSeparator(lines[i + 1]!)) {
       const headers = parseTableCells(line);
       i += 2;
@@ -201,22 +198,22 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       }
       const tableKey = `tbl-${segIdx}-${keySeq++}`;
       blocks.push(
-        <div key={tableKey} className="overflow-x-auto rounded-md border border-[#E5E5E7] my-1.5">
+        <div key={tableKey} className="overflow-x-auto rounded-[10px] border border-[#ECEEF2] my-1.5">
           <table className="w-full border-collapse text-left text-[12px]">
-            <thead className="bg-[#FAFAFA] border-b border-[#E5E5E7]">
+            <thead className="bg-[#F7F8FA] border-b border-[#ECEEF2]">
               <tr>
                 {headers.map((h, hIdx) => (
-                  <th key={hIdx} className="px-2.5 py-1.5 font-medium text-[#141416]">
+                  <th key={hIdx} className="px-2.5 py-1.5 font-medium text-[#1E2024]">
                     {renderInlineRich(h, `${tableKey}-th-${hIdx}`)}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E5E5E7]">
+            <tbody className="divide-y divide-[#ECEEF2]">
               {rows.map((row, rIdx) => (
                 <tr key={rIdx} className="bg-[#FFFFFF]">
                   {headers.map((_, cIdx) => (
-                    <td key={cIdx} className="px-2.5 py-1.5 text-[#52525B] align-top">
+                    <td key={cIdx} className="px-2.5 py-1.5 text-[#4A4F59] align-top">
                       {renderInlineRich(row[cIdx] ?? "", `${tableKey}-td-${rIdx}-${cIdx}`)}
                     </td>
                   ))}
@@ -229,7 +226,6 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       continue;
     }
 
-    // Blockquote (> ...)
     if (trimmed.startsWith(">")) {
       const quoteLines: string[] = [];
       while (i < lines.length && lines[i]!.trim().startsWith(">")) {
@@ -240,7 +236,7 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       blocks.push(
         <blockquote
           key={qKey}
-          className="pl-3 border-l-2 border-[#E5E5E7] text-[#52525B] text-[13px] space-y-1 my-1"
+          className="pl-3 border-l-2 border-[#DDE1E8] text-[#4A4F59] text-[13px] space-y-1 my-1"
         >
           {quoteLines.map((ql, qIdx) => (
             <div key={qIdx}>{renderInlineRich(ql, `${qKey}-${qIdx}`)}</div>
@@ -250,7 +246,6 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       continue;
     }
 
-    // Unordered list (- / *)
     if (/^[-*•]\s+/.test(trimmed)) {
       const items: string[] = [];
       while (i < lines.length && /^[-*•]\s+/.test(lines[i]!.trim())) {
@@ -268,7 +263,6 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       continue;
     }
 
-    // Ordered list (1. / 1))
     if (/^\d+[.)]\s+/.test(trimmed)) {
       const items: string[] = [];
       while (i < lines.length && /^\d+[.)]\s+/.test(lines[i]!.trim())) {
@@ -286,7 +280,6 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       continue;
     }
 
-    // Regular paragraph (group consecutive plain lines)
     const paraLines: string[] = [];
     while (
       i < lines.length &&
@@ -322,18 +315,18 @@ function CodeBlockCard({ lang, content }: { lang?: string; content: string }) {
   };
 
   return (
-    <div className="rounded-md bg-[#FAFAFA] border border-[#E5E5E7] overflow-hidden my-1">
-      <div className="px-3 py-1 border-b border-[#E5E5E7] flex items-center justify-between text-[11px] font-mono text-[#787880]">
+    <div className="rounded-[12px] bg-[#FFFFFF] border border-[#ECEEF2] overflow-hidden my-1.5">
+      <div className="px-3 py-1.5 border-b border-[#ECEEF2] bg-[#F7F8FA] flex items-center justify-between text-[11px] font-mono text-[#7C828D]">
         <span>{lang || "code"}</span>
         <button
           type="button"
           onClick={() => void handleCopy()}
-          className="text-[#787880] hover:text-[#141416] transition cursor-pointer"
+          className="text-[#7C828D] hover:text-[#1E2024] transition cursor-pointer"
         >
           {copied ? "已复制" : "复制"}
         </button>
       </div>
-      <pre className="p-3 overflow-x-auto font-mono text-[12px] leading-relaxed text-[#141416] m-0">
+      <pre className="p-3 overflow-x-auto font-mono text-[12px] leading-relaxed text-[#1E2024] m-0">
         <code>{content}</code>
       </pre>
     </div>
@@ -344,7 +337,7 @@ export function MessageContent({ content }: { content: string }) {
   const segments = splitCodeBlocks(content);
 
   return (
-    <div className="mt-0.5 space-y-2 text-[13.5px] leading-relaxed text-[#141416] break-words">
+    <div className="mt-1 space-y-2 text-[13.5px] leading-[1.66] text-[#4A4F59] break-words">
       {segments.map((seg, i) => {
         if (seg.kind === "codeblock") {
           return <CodeBlockCard key={i} lang={seg.lang} content={seg.content} />;

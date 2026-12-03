@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api.ts";
 import type { AgentRecord, EngineInfo, ModelOption } from "../../../src/shared/types.ts";
-import { AgentStatusDot, ChevronDownIcon } from "./Icons.tsx";
+import { AgentStatusDot, ChevronDownIcon, PlusIcon } from "./Icons.tsx";
 
 interface AgentsViewProps {
   agents: AgentRecord[];
@@ -9,6 +9,9 @@ interface AgentsViewProps {
   selectedAgentId: string | null; // null = create mode
   initialEngineId?: string | null;
   defaultWorkdirHint?: string;
+  activeChannelName?: string | null;
+  onBackToChannel?: (tab: "chat" | "tasks") => void;
+  onOpenEngines?: () => void;
   onSelectAgent: (agentId: string | null) => void;
   onSaveAgent: (
     mode: "create" | "edit",
@@ -64,6 +67,9 @@ export function AgentsView({
   selectedAgentId,
   initialEngineId,
   defaultWorkdirHint,
+  activeChannelName,
+  onBackToChannel,
+  onOpenEngines,
   onSelectAgent,
   onSaveAgent,
   onStopAgent,
@@ -76,7 +82,6 @@ export function AgentsView({
     [agents, selectedAgentId],
   );
 
-  // Ordered engines: ready first, then installed, then others
   const orderedEngines = useMemo(() => {
     if (engines.length === 0) {
       return FALLBACK_ENGINE_IDS.map(
@@ -121,7 +126,6 @@ export function AgentsView({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Populate form whenever selectedAgentId changes
   useEffect(() => {
     setConfirmDelete(false);
     setStatusMessage(null);
@@ -148,7 +152,6 @@ export function AgentsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingAgent?.id, selectedAgentId, initialEngineId]);
 
-  // Fetch models for currently selected engine
   useEffect(() => {
     if (!engine) return;
     let cancelled = false;
@@ -167,7 +170,6 @@ export function AgentsView({
     };
   }, [engine]);
 
-  // Close model dropdown on outside click
   useEffect(() => {
     const onDocClick = (ev: MouseEvent) => {
       if (modelBoxRef.current && !modelBoxRef.current.contains(ev.target as Node)) {
@@ -263,7 +265,6 @@ export function AgentsView({
     }
   };
 
-  // Ensure current engine appears in select even if custom
   const engineOptions = useMemo(() => {
     const exists = orderedEngines.some((e) => e.id === engine);
     if (exists || !engine) return orderedEngines;
@@ -280,335 +281,405 @@ export function AgentsView({
   }, [orderedEngines, engine]);
 
   return (
-    <main className="flex-1 flex min-w-0 bg-[#FFFFFF]">
-      {/* Left Agent Roster Sub-Column (220px) */}
-      <div className="w-[220px] shrink-0 border-r border-[#E5E5E7] flex flex-col text-xs bg-[#FFFFFF]">
-        <div className="h-[48px] shrink-0 px-4 border-b border-[#E5E5E7] flex items-center justify-between">
-          <span className="font-medium text-sm text-[#141416]">Agents ({agents.length})</span>
+    <main className="flex-1 nordic-island flex flex-col min-w-0 min-h-0 overflow-hidden">
+      {/* Unified Daylight Hall Header */}
+      <header className="px-5 py-3 border-b border-[#ECEEF2] flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <h1 className="font-semibold text-[15.5px] tracking-tight text-[#1E2024] truncate">
+            团队成员 & ROLE.md
+          </h1>
+          <span className="px-2.5 py-0.5 rounded-full bg-[#F7F8FA] border border-[#ECEEF2] font-mono text-[11px] text-[#7C828D]">
+            {agents.length} Agents · ~/.raftlite/agents
+          </span>
+          {statusMessage && (
+            <span className="px-2.5 py-0.5 rounded-full bg-[#F1F3F6] font-mono text-[11px] text-[#1E2024]">
+              {statusMessage}
+            </span>
+          )}
+        </div>
+
+        <div className="inline-flex items-center p-[3px] rounded-full bg-[#F1F3F6] gap-0.5 overflow-x-auto max-w-full">
+          {onBackToChannel && (
+            <>
+              <button
+                type="button"
+                onClick={() => onBackToChannel("chat")}
+                className="px-3 py-1 rounded-full text-xs text-[#7C828D] hover:text-[#1E2024] whitespace-nowrap transition cursor-pointer"
+              >
+                {activeChannelName ? `#${activeChannelName} 对话` : "对话流"}
+              </button>
+              <button
+                type="button"
+                onClick={() => onBackToChannel("tasks")}
+                className="px-3 py-1 rounded-full text-xs text-[#7C828D] hover:text-[#1E2024] whitespace-nowrap transition cursor-pointer"
+              >
+                任务看板
+              </button>
+            </>
+          )}
           <button
             type="button"
-            onClick={() => onSelectAgent(null)}
-            className={`px-2 py-0.5 rounded border text-xs transition cursor-pointer ${
-              !editingAgent
-                ? "bg-[#141416] text-[#FFFFFF] border-[#141416]"
-                : "border-[#E5E5E7] text-[#141416] hover:bg-[#FAFAFA]"
-            }`}
+            className="px-3 py-1 rounded-full text-xs bg-[#FFFFFF] text-[#1E2024] font-medium shadow-[0_1px_4px_rgba(15,23,42,0.06)] whitespace-nowrap cursor-default"
           >
-            + 新建
+            团队成员 & ROLE.md
           </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {agents.length === 0 ? (
-            <div className="p-3 text-[#787880] leading-relaxed">
-              暂无 Agent，在右侧填写名称与引擎即可创建。
-            </div>
-          ) : (
-            agents.map((ag) => {
-              const selected = editingAgent?.id === ag.id;
-              return (
-                <button
-                  key={ag.id}
-                  type="button"
-                  onClick={() => onSelectAgent(ag.id)}
-                  className={`w-full text-left p-2.5 rounded-lg space-y-1 transition cursor-pointer ${
-                    selected
-                      ? "bg-[#FAFAFA] border border-[#E5E5E7]"
-                      : "border border-transparent hover:bg-[#FAFAFA]"
-                  }`}
-                >
-                  <div className="font-medium text-[13px] text-[#141416] flex items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 truncate">
-                      <AgentStatusDot status={ag.status} />
-                      <span className="truncate">{ag.name}</span>
-                    </span>
-                    <span className="font-mono text-[11px] text-[#787880] shrink-0">
-                      @{ag.handle}
-                    </span>
-                  </div>
-                  <div className="text-[#787880] truncate">
-                    {summarizeRole(ag)} · <span className="font-mono">{ag.engine}</span>
-                  </div>
-                </button>
-              );
-            })
+          {onOpenEngines && (
+            <button
+              type="button"
+              onClick={onOpenEngines}
+              className="px-3 py-1 rounded-full text-xs text-[#7C828D] hover:text-[#1E2024] whitespace-nowrap transition cursor-pointer"
+            >
+              本地引擎
+            </button>
           )}
         </div>
-      </div>
+      </header>
 
-      {/* Right Agent Configuration Form */}
-      <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-w-0">
-        <header className="h-[48px] shrink-0 px-6 border-b border-[#E5E5E7] flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="font-medium text-sm text-[#141416] truncate">
-              {editingAgent ? `编辑 Agent · ${editingAgent.name}` : "新建 Agent"}
+      {/* Split Workspace */}
+      <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+        {/* Left Roster Column */}
+        <div className="w-full md:w-[238px] shrink-0 border-b md:border-b-0 md:border-r border-[#ECEEF2] p-3.5 flex flex-col gap-2.5 min-h-0">
+          <div className="flex items-center justify-between px-1 shrink-0">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-[#A2A8B4]">
+              成员名册 ({agents.length})
             </span>
-            {editingAgent?.sessionId && (
-              <span className="font-mono text-[11px] text-[#787880] truncate">
-                session: {editingAgent.sessionId.slice(0, 12)}
-              </span>
-            )}
-            {statusMessage && (
-              <span className="text-xs text-[#787880] font-mono">{statusMessage}</span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 text-xs shrink-0">
-            {editingAgent && (
-              <>
-                {editingAgent.status === "working" && onStopAgent && (
-                  <button
-                    type="button"
-                    onClick={() => void onStopAgent(editingAgent.id)}
-                    className="px-2.5 py-1 rounded-md border border-[#141416] text-[#141416] hover:bg-[#F4F4F5] font-medium transition cursor-pointer"
-                  >
-                    停止当前回合
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handleReset}
-                  disabled={resetting}
-                  className="px-2.5 py-1 rounded-md border border-[#E5E5E7] text-[#52525B] hover:text-[#141416] hover:bg-[#F4F4F5] disabled:opacity-50 transition cursor-pointer"
-                >
-                  {resetting ? "重置中…" : "重置会话"}
-                </button>
-
-                {!confirmDelete ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(true)}
-                    className="px-2.5 py-1 rounded-md border border-[#E5E5E7] text-[#52525B] hover:text-[#141416] hover:bg-[#F4F4F5] transition cursor-pointer"
-                  >
-                    删除
-                  </button>
-                ) : (
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={handleDelete}
-                      disabled={deleting}
-                      className="px-2.5 py-1 rounded-md bg-[#141416] text-[#FFFFFF] hover:bg-[#27272A] font-medium transition cursor-pointer"
-                    >
-                      {deleting ? "删除中…" : "确认删除"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(false)}
-                      className="px-2 py-1 rounded-md border border-[#E5E5E7] text-[#787880] hover:text-[#141416] transition cursor-pointer"
-                    >
-                      取消
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-
             <button
-              type="submit"
-              disabled={saving}
-              className="px-3 py-1 rounded-md bg-[#141416] text-[#FFFFFF] hover:bg-[#27272A] disabled:opacity-50 font-medium transition cursor-pointer"
+              type="button"
+              onClick={() => onSelectAgent(null)}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                !editingAgent
+                  ? "bg-[#1E2024] text-[#FFFFFF]"
+                  : "bg-[#F1F3F6] text-[#4A4F59] hover:text-[#1E2024]"
+              }`}
             >
-              {saving ? "保存中…" : editingAgent ? "保存" : "创建 Agent"}
+              <PlusIcon className="w-3 h-3" />
+              <span>新建</span>
             </button>
           </div>
-        </header>
 
-        <div className="flex-1 overflow-y-auto px-8 py-6 max-w-2xl space-y-5 text-xs">
-          {errorMessage && (
-            <div className="px-3 py-2 rounded-md border border-[#E5E5E7] bg-[#FAFAFA] text-[#B91C1C]">
-              {errorMessage}
+          <div className="flex-1 overflow-y-auto space-y-1.5 pr-0.5">
+            {agents.length === 0 ? (
+              <div className="rounded-[13px] bg-[#F7F8FA] border border-[#ECEEF2] p-3 text-xs text-[#7C828D] leading-relaxed">
+                暂无 Agent，在右侧填写名称与引擎即可创建。
+              </div>
+            ) : (
+              agents.map((ag) => {
+                const selected = editingAgent?.id === ag.id;
+                return (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    onClick={() => onSelectAgent(ag.id)}
+                    className={`w-full text-left px-3 py-2.5 rounded-[13px] border space-y-1 transition cursor-pointer ${
+                      selected
+                        ? "bg-[#1E2024] text-[#FFFFFF] border-[#1E2024] shadow-[0_4px_14px_rgba(30,32,36,0.12)]"
+                        : "bg-[#F7F8FA] text-[#1E2024] border-[#ECEEF2] hover:bg-[#F1F3F6]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold text-[12.5px]">
+                      <span className="flex items-center gap-1.5 truncate">
+                        <AgentStatusDot status={ag.status} inverted={selected} />
+                        <span className="truncate">{ag.name}</span>
+                      </span>
+                      <span
+                        className={`font-mono font-normal text-[10.5px] shrink-0 ${
+                          selected ? "text-[#FFFFFF]/72" : "text-[#7C828D]"
+                        }`}
+                      >
+                        @{ag.handle}
+                      </span>
+                    </div>
+                    <div
+                      className={`text-[11px] truncate ${
+                        selected ? "text-[#FFFFFF]/72" : "text-[#7C828D]"
+                      }`}
+                    >
+                      {summarizeRole(ag)} · <span className="font-mono">{ag.engine}</span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Right Form & ROLE.md / MEMORY.md Editor */}
+        <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-w-0 min-h-0">
+          <div className="px-6 py-3 border-b border-[#ECEEF2] flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="font-semibold text-[14px] text-[#1E2024] truncate">
+                {editingAgent ? `${editingAgent.name} (@${editingAgent.handle})` : "招募新 Agent"}
+              </span>
+              {editingAgent?.sessionId && (
+                <span className="px-2 py-0.5 rounded-full bg-[#F7F8FA] border border-[#ECEEF2] font-mono text-[10.5px] text-[#7C828D] truncate">
+                  session: {editingAgent.sessionId.slice(0, 12)}
+                </span>
+              )}
             </div>
-          )}
 
-          {editingAgent?.lastError && (
-            <div className="px-3 py-2 rounded-md border border-[#E5E5E7] bg-[#FAFAFA] text-[#B91C1C] font-mono text-[11px]">
-              最近执行错误: {editingAgent.lastError}
+            <div className="flex items-center gap-2 text-xs shrink-0">
+              {editingAgent && (
+                <>
+                  {editingAgent.status === "working" && onStopAgent && (
+                    <button
+                      type="button"
+                      onClick={() => void onStopAgent(editingAgent.id)}
+                      className="px-3 py-1.5 rounded-full border border-[#1E2024] text-[#1E2024] hover:bg-[#F1F3F6] font-medium transition cursor-pointer"
+                    >
+                      停止当前回合
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    disabled={resetting}
+                    className="px-3 py-1.5 rounded-full bg-[#F1F3F6] hover:bg-[#E9ECF1] text-[#4A4F59] hover:text-[#1E2024] disabled:opacity-50 transition cursor-pointer"
+                  >
+                    {resetting ? "重置中…" : "重置会话"}
+                  </button>
+
+                  {!editingAgent.isAssistant &&
+                    (!confirmDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(true)}
+                        className="px-3 py-1.5 rounded-full bg-[#F1F3F6] hover:bg-[#E9ECF1] text-[#4A4F59] hover:text-[#1E2024] transition cursor-pointer"
+                      >
+                        删除
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleDelete}
+                          disabled={deleting}
+                          className="px-3 py-1.5 rounded-full bg-[#1E2024] text-[#FFFFFF] font-medium transition cursor-pointer"
+                        >
+                          {deleting ? "删除中…" : "确认删除"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(false)}
+                          className="px-2.5 py-1.5 rounded-full bg-[#F1F3F6] text-[#7C828D] hover:text-[#1E2024] transition cursor-pointer"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ))}
+                </>
+              )}
+
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-4 py-1.5 rounded-full bg-[#1E2024] text-[#FFFFFF] hover:opacity-90 disabled:opacity-50 font-medium transition cursor-pointer"
+              >
+                {saving ? "保存中…" : editingAgent ? "保存配置" : "创建 Agent"}
+              </button>
             </div>
-          )}
+          </div>
 
-          {/* Row 1: Name & @handle */}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-5 max-w-3xl space-y-5 text-xs">
+            {errorMessage && (
+              <div className="px-3.5 py-2.5 rounded-[12px] border border-[#DDE1E8] bg-[#F7F8FA] text-[#B91C1C]">
+                {errorMessage}
+              </div>
+            )}
+
+            {editingAgent?.lastError && (
+              <div className="px-3.5 py-2.5 rounded-[12px] border border-[#DDE1E8] bg-[#F7F8FA] text-[#B91C1C] font-mono text-[11px]">
+                最近执行错误: {editingAgent.lastError}
+              </div>
+            )}
+
+            {/* Row 1: Name & @handle */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[#7C828D] mb-1.5 font-medium">显示名称</label>
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="例如：阿杰 / 老周 / Reviewer"
+                  className="w-full px-3.5 py-2.5 rounded-[12px] bg-[#F7F8FA] border border-[#ECEEF2] focus:bg-[#FFFFFF] focus:border-[#4A4F59] text-[#1E2024] outline-none transition"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[#7C828D] mb-1.5 font-medium">调用标识 (@handle)</label>
+                <div className="flex items-center px-3.5 py-2.5 rounded-[12px] bg-[#F7F8FA] border border-[#ECEEF2] focus-within:bg-[#FFFFFF] focus-within:border-[#4A4F59] transition">
+                  <span className="font-mono text-[#7C828D] mr-1">@</span>
+                  {editingAgent ? (
+                    <span className="font-mono text-[#7C828D] select-all">{editingAgent.handle}</span>
+                  ) : (
+                    <input
+                      type="text"
+                      value={handleInput}
+                      onChange={(e) => setHandleInput(e.target.value)}
+                      placeholder={slugifyPreview(name) || "ajie（留空自动生成）"}
+                      className="flex-1 bg-transparent font-mono text-[#1E2024] outline-none min-w-0"
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Row 2: Engine & Model */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[#7C828D] mb-1.5 font-medium">绑定本地引擎</label>
+                <div className="relative">
+                  <select
+                    value={engine}
+                    onChange={(e) => {
+                      setEngine(e.target.value);
+                      setModel("");
+                    }}
+                    className="w-full appearance-none px-3.5 py-2.5 pr-8 rounded-[12px] bg-[#F7F8FA] border border-[#ECEEF2] focus:bg-[#FFFFFF] focus:border-[#4A4F59] font-mono text-[#1E2024] outline-none transition cursor-pointer"
+                  >
+                    {engineOptions.map((eng) => {
+                      const readyTag =
+                        eng.available && eng.authenticated
+                          ? "就绪"
+                          : eng.available
+                            ? "未登录"
+                            : "未安装";
+                      return (
+                        <option key={eng.id} value={eng.id}>
+                          {eng.id} — {eng.name || eng.id} ({readyTag})
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[#7C828D]">
+                    <ChevronDownIcon />
+                  </span>
+                </div>
+              </div>
+
+              <div ref={modelBoxRef} className="relative">
+                <label className="block text-[#7C828D] mb-1.5 font-medium">
+                  模型（可选下拉或直接输入）
+                </label>
+                <div className="flex items-center rounded-[12px] bg-[#F7F8FA] border border-[#ECEEF2] focus-within:bg-[#FFFFFF] focus-within:border-[#4A4F59] transition">
+                  <input
+                    type="text"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    onFocus={() => {
+                      if (availableModels.length > 0) setModelDropdownOpen(true);
+                    }}
+                    placeholder="留空使用引擎默认模型"
+                    className="flex-1 px-3.5 py-2.5 bg-transparent font-mono text-[#1E2024] outline-none min-w-0"
+                  />
+                  {availableModels.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setModelDropdownOpen((v) => !v)}
+                      className="px-2.5 py-2 text-[#7C828D] hover:text-[#1E2024] cursor-pointer"
+                      title="展开可选模型"
+                    >
+                      <ChevronDownIcon />
+                    </button>
+                  )}
+                </div>
+
+                {modelDropdownOpen && availableModels.length > 0 && (
+                  <div className="absolute z-30 left-0 right-0 mt-1.5 max-h-52 overflow-y-auto rounded-[14px] bg-[#FFFFFF] border border-[#DDE1E8] p-1 shadow-[0_8px_26px_rgba(15,23,42,0.08)]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModel("");
+                        setModelDropdownOpen(false);
+                      }}
+                      className="w-full px-3 py-2 rounded-[9px] text-left flex items-center justify-between hover:bg-[#F7F8FA] text-[#4A4F59] cursor-pointer"
+                    >
+                      <span>默认模型（跟随引擎设置）</span>
+                      <span className="font-mono text-[11px] text-[#7C828D]">default</span>
+                    </button>
+                    {availableModels.map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setModel(m.id);
+                          setModelDropdownOpen(false);
+                        }}
+                        className={`w-full px-3 py-2 rounded-[9px] text-left flex items-center justify-between hover:bg-[#F7F8FA] cursor-pointer ${
+                          model === m.id ? "bg-[#F1F3F6] font-semibold text-[#1E2024]" : "text-[#1E2024]"
+                        }`}
+                      >
+                        <span className="font-mono truncate">{m.id}</span>
+                        {m.isDefault && (
+                          <span className="font-mono text-[10px] text-[#7C828D] ml-2 shrink-0">
+                            默认
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Row 3: Default Workdir */}
             <div>
-              <label className="block text-[#787880] mb-1.5">显示名称</label>
+              <label className="block text-[#7C828D] mb-1.5 font-medium">
+                默认工作目录（可在具体项目频道中覆盖）
+              </label>
               <input
                 type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="例如：阿杰 / 老周 / Reviewer"
-                className="w-full px-3 py-2 rounded-md bg-[#FAFAFA] border border-[#E5E5E7] focus:border-[#141416] text-[#141416] outline-none transition"
+                value={workdir}
+                onChange={(e) => setWorkdir(e.target.value)}
+                placeholder="留空默认使用专属目录 ~/.raftlite/agents/<handle>，或填写本地项目路径"
+                className="w-full px-3.5 py-2.5 rounded-[12px] bg-[#F7F8FA] border border-[#ECEEF2] focus:bg-[#FFFFFF] focus:border-[#4A4F59] font-mono text-[#1E2024] outline-none transition"
               />
             </div>
 
+            {/* Row 4: ROLE.md */}
             <div>
-              <label className="block text-[#787880] mb-1.5">调用标识 (@handle)</label>
-              <div className="flex items-center px-3 py-2 rounded-md bg-[#FAFAFA] border border-[#E5E5E7] focus-within:border-[#141416] transition">
-                <span className="font-mono text-[#787880] mr-1">@</span>
-                {editingAgent ? (
-                  <span className="font-mono text-[#787880] select-all">{editingAgent.handle}</span>
-                ) : (
-                  <input
-                    type="text"
-                    value={handleInput}
-                    onChange={(e) => setHandleInput(e.target.value)}
-                    placeholder={slugifyPreview(name) || "ajie（留空自动生成）"}
-                    className="flex-1 bg-transparent font-mono text-[#141416] outline-none min-w-0"
-                  />
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Row 2: Engine & Model */}
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-[#787880] mb-1.5">绑定本地引擎</label>
-              <div className="relative">
-                <select
-                  value={engine}
-                  onChange={(e) => {
-                    setEngine(e.target.value);
-                    setModel("");
-                  }}
-                  className="w-full appearance-none px-3 py-2 pr-8 rounded-md bg-[#FAFAFA] border border-[#E5E5E7] focus:border-[#141416] font-mono text-[#141416] outline-none transition cursor-pointer"
-                >
-                  {engineOptions.map((eng) => {
-                    const readyTag =
-                      eng.available && eng.authenticated
-                        ? "就绪"
-                        : eng.available
-                          ? "未登录"
-                          : "未安装";
-                    return (
-                      <option key={eng.id} value={eng.id}>
-                        {eng.id} — {eng.name || eng.id} ({readyTag})
-                      </option>
-                    );
-                  })}
-                </select>
-                <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[#787880]">
-                  <ChevronDownIcon />
+              <label className="block text-[#7C828D] mb-1.5 font-medium">
+                人设与职责边界 (写入{" "}
+                <span className="font-mono text-[#4A4F59]">
+                  ~/.raftlite/agents/{previewHandle}/ROLE.md
                 </span>
-              </div>
+                )
+              </label>
+              <textarea
+                rows={8}
+                value={rolePrompt}
+                onChange={(e) => setRolePrompt(e.target.value)}
+                placeholder="描述该 Agent 的职责边界、协作约定与交付要求…"
+                className="w-full p-3.5 rounded-[14px] bg-[#F7F8FA] border border-[#ECEEF2] focus:bg-[#FFFFFF] focus:border-[#4A4F59] font-mono text-[12px] text-[#1E2024] leading-relaxed outline-none transition resize-y"
+              />
             </div>
 
-            <div ref={modelBoxRef} className="relative">
-              <label className="block text-[#787880] mb-1.5">
-                模型（可选下拉或直接输入模型名）
-              </label>
-              <div className="flex items-center rounded-md bg-[#FAFAFA] border border-[#E5E5E7] focus-within:border-[#141416] transition">
-                <input
-                  type="text"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  onFocus={() => {
-                    if (availableModels.length > 0) setModelDropdownOpen(true);
-                  }}
-                  placeholder="留空使用引擎默认模型"
-                  className="flex-1 px-3 py-2 bg-transparent font-mono text-[#141416] outline-none min-w-0"
-                />
-                {availableModels.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setModelDropdownOpen((v) => !v)}
-                    className="px-2.5 py-2 text-[#787880] hover:text-[#141416] cursor-pointer"
-                    title="展开可选模型"
-                  >
-                    <ChevronDownIcon />
-                  </button>
+            {/* Row 5: Read-only MEMORY.md Preview */}
+            <div>
+              <div className="flex items-center justify-between text-[#7C828D] mb-1.5 font-medium">
+                <span>持久记忆文件 (MEMORY.md · 由 Agent 在协作中自主沉淀)</span>
+                {editingAgent && (
+                  <div className="flex items-center gap-2 font-mono font-normal text-[11px]">
+                    <span>{formatByteSize(editingAgent.memoryPreview)}</span>
+                    <button
+                      type="button"
+                      onClick={handleRefreshMemory}
+                      className="px-2 py-0.5 rounded-full bg-[#F7F8FA] border border-[#ECEEF2] hover:text-[#1E2024] cursor-pointer"
+                    >
+                      {refreshingMem ? "刷新中…" : "刷新"}
+                    </button>
+                  </div>
                 )}
               </div>
-
-              {modelDropdownOpen && availableModels.length > 0 && (
-                <div className="absolute z-30 left-0 right-0 mt-1 max-h-52 overflow-y-auto rounded-md bg-[#FFFFFF] border border-[#E5E5E7] divide-y divide-[#E5E5E7] shadow-sm">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModel("");
-                      setModelDropdownOpen(false);
-                    }}
-                    className="w-full px-3 py-2 text-left flex items-center justify-between hover:bg-[#F4F4F5] text-[#52525B] cursor-pointer"
-                  >
-                    <span>默认模型（跟随引擎设置）</span>
-                    <span className="font-mono text-[11px] text-[#787880]">default</span>
-                  </button>
-                  {availableModels.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        setModel(m.id);
-                        setModelDropdownOpen(false);
-                      }}
-                      className={`w-full px-3 py-2 text-left flex items-center justify-between hover:bg-[#F4F4F5] cursor-pointer ${
-                        model === m.id ? "bg-[#FAFAFA] font-medium text-[#141416]" : "text-[#141416]"
-                      }`}
-                    >
-                      <span className="font-mono truncate">{m.id}</span>
-                      {m.isDefault && (
-                        <span className="font-mono text-[10px] text-[#787880] ml-2 shrink-0">
-                          默认
-                        </span>
-                      )}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <div className="p-3.5 rounded-[14px] bg-[#F7F8FA] border border-[#ECEEF2] font-mono text-[11.5px] text-[#4A4F59] leading-relaxed whitespace-pre-wrap max-h-52 overflow-y-auto">
+                {editingAgent
+                  ? editingAgent.memoryPreview?.trim() || "暂无持久记忆内容。"
+                  : `创建后将在 ~/.raftlite/agents/${previewHandle}/MEMORY.md 自动初始化持久记忆索引文件。`}
+              </div>
             </div>
           </div>
-
-          {/* Row 3: Default Workdir */}
-          <div>
-            <label className="block text-[#787880] mb-1.5">默认工作目录（可在频道中覆盖）</label>
-            <input
-              type="text"
-              value={workdir}
-              onChange={(e) => setWorkdir(e.target.value)}
-              placeholder="留空默认使用专属目录 ~/.raftlite/agents/<handle>，或填写本地项目路径"
-              className="w-full px-3 py-2 rounded-md bg-[#FAFAFA] border border-[#E5E5E7] focus:border-[#141416] font-mono text-[#141416] outline-none transition"
-            />
-          </div>
-
-          {/* Row 4: ROLE.md */}
-          <div>
-            <label className="block text-[#787880] mb-1.5">
-              人设与职责边界 (写入{" "}
-              <span className="font-mono">~/.raftlite/agents/{previewHandle}/ROLE.md</span>)
-            </label>
-            <textarea
-              rows={7}
-              value={rolePrompt}
-              onChange={(e) => setRolePrompt(e.target.value)}
-              placeholder="描述该 Agent 的职责边界、协作约定与交付要求…"
-              className="w-full p-3 rounded-md bg-[#FAFAFA] border border-[#E5E5E7] focus:border-[#141416] font-mono text-[#141416] leading-relaxed outline-none transition resize-y"
-            />
-          </div>
-
-          {/* Row 5: Read-only MEMORY.md Preview */}
-          <div>
-            <div className="flex items-center justify-between text-[#787880] mb-1.5">
-              <span>持久记忆文件 (MEMORY.md · 由 Agent 在协作中自动更新)</span>
-              {editingAgent && (
-                <div className="flex items-center gap-2 font-mono text-[11px]">
-                  <span>{formatByteSize(editingAgent.memoryPreview)}</span>
-                  <button
-                    type="button"
-                    onClick={handleRefreshMemory}
-                    className="hover:text-[#141416] cursor-pointer"
-                  >
-                    {refreshingMem ? "刷新中…" : "刷新"}
-                  </button>
-                </div>
-              )}
-            </div>
-            <div className="p-3 rounded-md bg-[#FAFAFA] border border-[#E5E5E7] font-mono text-[11px] text-[#787880] leading-relaxed whitespace-pre-wrap max-h-48 overflow-y-auto">
-              {editingAgent
-                ? editingAgent.memoryPreview?.trim() || "暂无持久记忆内容。"
-                : `创建后将在 ~/.raftlite/agents/${previewHandle}/MEMORY.md 自动初始化持久记忆索引文件。`}
-            </div>
-          </div>
-        </div>
-      </form>
+        </form>
+      </div>
     </main>
   );
 }

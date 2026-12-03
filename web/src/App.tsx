@@ -43,6 +43,8 @@ export function App() {
   const [taskLogsLoadingId, setTaskLogsLoadingId] = useState<string | null>(null);
 
   const [activeNav, setActiveNav] = useState<ActiveNav>({ kind: "onboarding" });
+  const [lastChannelId, setLastChannelId] = useState<string | null>(null);
+  const [channelTab, setChannelTab] = useState<"chat" | "tasks">("chat");
   const [initialAgentEngineId, setInitialAgentEngineId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -52,6 +54,13 @@ export function App() {
 
   const activeNavRef = useRef(activeNav);
   activeNavRef.current = activeNav;
+
+  // Keep lastChannelId synced whenever visiting a channel
+  useEffect(() => {
+    if (activeNav.kind === "channel" || activeNav.kind === "edit-channel") {
+      setLastChannelId(activeNav.channelId);
+    }
+  }, [activeNav]);
 
   // Global ⌘K / Ctrl+K keyboard shortcut for CommandPalette
   useEffect(() => {
@@ -211,9 +220,11 @@ export function App() {
         if (!hasAssistant) {
           setActiveNav({ kind: "onboarding" });
         } else if (targetAssistantChannel) {
+          setLastChannelId(targetAssistantChannel);
           setActiveNav({ kind: "channel", channelId: targetAssistantChannel });
         } else if (data.channels.length > 0) {
-          setActiveNav({ kind: "channel", channelId: data.channels[0].id });
+          setLastChannelId(data.channels[0]!.id);
+          setActiveNav({ kind: "channel", channelId: data.channels[0]!.id });
         } else {
           setActiveNav({ kind: "onboarding" });
         }
@@ -266,10 +277,24 @@ export function App() {
     };
   }, [activeNav]);
 
-  // Load task logs when a task drawer is opened
+  // Determine the effective focused task in the active channel (so Right Bento Trace auto-loads!)
+  const effectiveTaskId = useMemo(() => {
+    if (activeNav.kind !== "channel") return selectedTaskId;
+    const list = tasksByChannel[activeNav.channelId] ?? [];
+    if (selectedTaskId && list.some((t) => t.id === selectedTaskId)) {
+      return selectedTaskId;
+    }
+    const doing = list.find((t) => t.status === "doing");
+    if (doing) return doing.id;
+    const todo = list.find((t) => t.status === "todo");
+    if (todo) return todo.id;
+    return list[0]?.id ?? null;
+  }, [activeNav, selectedTaskId, tasksByChannel]);
+
+  // Load task logs whenever effectiveTaskId changes
   useEffect(() => {
-    if (!selectedTaskId) return;
-    const taskId = selectedTaskId;
+    if (!effectiveTaskId) return;
+    const taskId = effectiveTaskId;
     let cancelled = false;
     setTaskLogsLoadingId(taskId);
 
@@ -298,7 +323,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedTaskId]);
+  }, [effectiveTaskId]);
 
   // Realtime SSE Stream Subscription (with Last-Event-ID replay & gap resync)
   useEffect(() => {
@@ -411,13 +436,29 @@ export function App() {
     return counts;
   }, [channels, tasksByChannel]);
 
+  const assistantAgent = agents.find((a) => a.isAssistant) ?? null;
+  const assistantChannel =
+    channels.find((c) => c.isDirect || c.name === "assistant") ?? null;
+
+  const fallbackChannel = useMemo(() => {
+    if (lastChannelId) {
+      const found = channels.find((c) => c.id === lastChannelId);
+      if (found) return found;
+    }
+    const projectFirst = channels.find((c) => !c.isDirect && c.name !== "assistant");
+    return projectFirst ?? assistantChannel ?? channels[0] ?? null;
+  }, [lastChannelId, channels, assistantChannel]);
+
   const defaultWorkdirHint = useMemo(() => {
     if (activeNav.kind === "channel") {
       const ch = channels.find((c) => c.id === activeNav.channelId);
       if (ch?.workdir) return ch.workdir;
     }
+    if (fallbackChannel?.workdir && !fallbackChannel.isDirect) {
+      return fallbackChannel.workdir;
+    }
     return channels.find((c) => !c.isDirect && c.workdir)?.workdir ?? "";
-  }, [activeNav, channels]);
+  }, [activeNav, channels, fallbackChannel]);
 
   // Action Handlers
   const handleRefreshEngines = async () => {
@@ -527,6 +568,7 @@ export function App() {
     setTasksByChannel((prev) => ({ ...prev, [created.id]: prev[created.id] ?? [] }));
     setMessagesByChannel((prev) => ({ ...prev, [created.id]: prev[created.id] ?? [] }));
     setSelectedTaskId(null);
+    setChannelTab("chat");
     setActiveNav({ kind: "channel", channelId: created.id });
   };
 
@@ -611,15 +653,17 @@ export function App() {
     }
   };
 
-  const assistantAgent = agents.find((a) => a.isAssistant) ?? null;
-  const assistantChannel =
-    channels.find((c) => c.isDirect || c.name === "assistant") ?? null;
+  const handleBackToChannel = (tab: "chat" | "tasks") => {
+    if (!fallbackChannel) return;
+    setChannelTab(fallbackChannel.isDirect || fallbackChannel.name === "assistant" ? "chat" : tab);
+    setActiveNav({ kind: "channel", channelId: fallbackChannel.id });
+  };
 
   const renderMainPane = () => {
     if (bootstrapping) {
       return (
-        <main className="flex-1 flex items-center justify-center bg-[#FFFFFF] text-xs font-mono text-[#787880]">
-          正在连接 raft-lite…
+        <main className="flex-1 nordic-island flex items-center justify-center text-xs font-mono text-[#7C828D]">
+          正在连接本机 raft-lite…
         </main>
       );
     }
@@ -628,6 +672,12 @@ export function App() {
       return (
         <EnginesView
           engines={engines}
+          activeChannelName={fallbackChannel?.name ?? null}
+          onBackToChannel={fallbackChannel ? handleBackToChannel : undefined}
+          onOpenAgents={() => {
+            setInitialAgentEngineId(null);
+            setActiveNav({ kind: "agents", agentId: agents[0]?.id ?? null });
+          }}
           onRefresh={handleRefreshEngines}
           onCreateAgentWithEngine={(engineId) => {
             setInitialAgentEngineId(engineId);
@@ -645,6 +695,9 @@ export function App() {
           selectedAgentId={activeNav.agentId}
           initialEngineId={initialAgentEngineId}
           defaultWorkdirHint={defaultWorkdirHint}
+          activeChannelName={fallbackChannel?.name ?? null}
+          onBackToChannel={fallbackChannel ? handleBackToChannel : undefined}
+          onOpenEngines={() => setActiveNav({ kind: "engines" })}
           onSelectAgent={(agentId) => {
             setInitialAgentEngineId(null);
             setActiveNav({ kind: "agents", agentId });
@@ -665,8 +718,8 @@ export function App() {
           agents={agents}
           onSave={handleCreateChannel}
           onCancel={() => {
-            if (channels[0]) {
-              setActiveNav({ kind: "channel", channelId: channels[0].id });
+            if (fallbackChannel) {
+              setActiveNav({ kind: "channel", channelId: fallbackChannel.id });
             } else {
               setActiveNav({ kind: "onboarding" });
             }
@@ -708,11 +761,18 @@ export function App() {
             agents={agents}
             messages={messagesByChannel[ch.id] ?? []}
             tasks={tasksByChannel[ch.id] ?? []}
-            selectedTaskId={selectedTaskId}
-            taskLogs={selectedTaskId ? logsByTask[selectedTaskId] ?? [] : []}
-            taskLogsLoading={selectedTaskId !== null && taskLogsLoadingId === selectedTaskId}
+            tab={channelTab}
+            onChangeTab={setChannelTab}
+            selectedTaskId={effectiveTaskId}
+            taskLogs={effectiveTaskId ? logsByTask[effectiveTaskId] ?? [] : []}
+            taskLogsLoading={effectiveTaskId !== null && taskLogsLoadingId === effectiveTaskId}
             onOpenEditChannel={() => setActiveNav({ kind: "edit-channel", channelId: ch.id })}
             onConfigureAssistant={() => setActiveNav({ kind: "onboarding" })}
+            onNavigateAgents={(agentId) => {
+              setInitialAgentEngineId(null);
+              setActiveNav({ kind: "agents", agentId });
+            }}
+            onNavigateEngines={() => setActiveNav({ kind: "engines" })}
             onStopAgent={handleStopAgent}
             onResetAgentSession={handleResetAgentSession}
             onSelectTask={setSelectedTaskId}
@@ -738,6 +798,7 @@ export function App() {
           upsertAgentState(res.assistant);
           upsertChannelState(res.channel);
           if (res.engines) setEngines(res.engines);
+          setChannelTab("chat");
           setActiveNav({ kind: "channel", channelId: res.channel.id });
         }}
         onRefreshEngines={async () => {
@@ -752,53 +813,45 @@ export function App() {
   const showSidebar = Boolean(assistantAgent) && activeNav.kind !== "onboarding";
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[#FFFFFF] text-[#141416]">
+    <div className="nordic-viewport h-screen w-screen overflow-hidden flex items-stretch p-[14px] gap-[14px] text-[#1E2024] relative">
+      {globalError && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#FFFFFF] border border-[#DDE1E8] shadow-[0_8px_24px_rgba(15,23,42,0.08)] flex items-center gap-3 text-xs max-w-lg">
+          <span className="text-[#B91C1C] truncate">{globalError}</span>
+          <button
+            type="button"
+            onClick={() => setGlobalError(null)}
+            className="p-0.5 rounded-full text-[#7C828D] hover:text-[#1E2024] cursor-pointer shrink-0"
+          >
+            <CloseIcon className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
       {showSidebar && (
         <Sidebar
           channels={channels}
           agents={agents}
           engines={engines}
           assistantChannelId={assistantChannel?.id ?? null}
+          lastChannelId={lastChannelId}
           openTaskCounts={openTaskCounts}
           activeNav={activeNav}
           sseConnected={sseConnected}
           onSelectChannel={(channelId) => {
             setSelectedTaskId(null);
+            setChannelTab("chat");
             setActiveNav({ kind: "channel", channelId });
           }}
           onNewChannel={() => {
             setSelectedTaskId(null);
             setActiveNav({ kind: "new-channel" });
           }}
-          onSelectAgent={(agentId) => {
-            setInitialAgentEngineId(null);
-            setActiveNav({ kind: "agents", agentId });
-          }}
-          onNewAgent={() => {
-            setInitialAgentEngineId(null);
-            setActiveNav({ kind: "agents", agentId: null });
-          }}
           onOpenEngines={() => setActiveNav({ kind: "engines" })}
           onOpenSearch={() => setPaletteOpen(true)}
         />
       )}
 
-      <div className="flex-1 flex flex-col min-w-0 h-full">
-        {globalError && (
-          <div className="px-4 py-2 border-b border-[#E5E5E7] bg-[#FAFAFA] flex items-center justify-between gap-3 text-xs">
-            <span className="text-[#B91C1C] truncate">{globalError}</span>
-            <button
-              type="button"
-              onClick={() => setGlobalError(null)}
-              className="p-0.5 text-[#787880] hover:text-[#141416] cursor-pointer"
-            >
-              <CloseIcon className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-
-        <div className="flex-1 flex min-h-0 min-w-0">{renderMainPane()}</div>
-      </div>
+      <div className="flex-1 flex min-w-0 min-h-0">{renderMainPane()}</div>
 
       <CommandPalette
         open={paletteOpen}
@@ -806,8 +859,9 @@ export function App() {
         agents={agents}
         onClose={() => setPaletteOpen(false)}
         onJumpChannel={(channelId, taskId) => {
-          setActiveNav({ kind: "channel", channelId });
           setSelectedTaskId(taskId ?? null);
+          setChannelTab("chat");
+          setActiveNav({ kind: "channel", channelId });
         }}
         onJumpAgent={(agentId) => {
           setInitialAgentEngineId(null);
