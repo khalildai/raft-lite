@@ -47,9 +47,10 @@
     "dev:server": "node --watch src/cli/main.ts start --no-open",
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
-    "build:server": "tsc -p tsconfig.build.json && chmod +x dist/cli/main.js",
-    "build": "rm -rf dist && pnpm build:web && pnpm build:server",
-    "prepack": "pnpm build",
+    "build:server": "tsc -p tsconfig.build.json && node -e \"try{require('node:fs').chmodSync('dist/cli/main.js',0o755)}catch{}\"",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && vite build --config web/vite.config.ts && tsc -p tsconfig.build.json && node -e \"try{require('node:fs').chmodSync('dist/cli/main.js',0o755)}catch{}\"",
+    "prepack": "npm run build",
+    "prepare": "node -e \"const fs=require('node:fs');if(!fs.existsSync('dist/cli/main.js')&&fs.existsSync('src/cli/main.ts'))require('node:child_process').execSync('npm run build',{stdio:'inherit'})\"",
     "start": "node dist/cli/main.js start",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
     "test": "vitest run"

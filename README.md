@@ -15,11 +15,14 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-71717A?style=flat-square)](./LICENSE)
 
 ```bash
-# 一行免克隆体验（需 Node.js >= 24，自动打开 http://127.0.0.1:7420）：
+# 一行免克隆体验（需 Node.js >= 24，预构建包秒级拉起并自动打开 http://127.0.0.1:7420）：
 npx --yes https://github.com/khalildai/raft-lite/releases/download/v0.1.0/raft-lite-0.1.0.tgz
+# 或使用 GitHub 简写自动构建启动：npx --yes khalildai/raft-lite
 ```
 
 ![raft-lite 17 秒实录：在 #assistant 敲 /team 秒建三人组 → @ 派单 → 右侧抽屉实时滚动 read / edit / bash 执行记录](./docs/images/hero_demo.gif)
+
+<sub>🎬 17 秒真实工作台录屏：<code>#assistant</code> 键入 <code>/team</code> 秒建三人组 → <code>@laozhou</code> 派单 → 右侧任务抽屉实时滚动 <code>read / edit / bash</code> 执行轨迹（<a href="https://github.com/khalildai/raft-lite/releases/download/v0.1.0/raft-lite-demo.mp4">查看 / 下载 1920×1214 高清 MP4 原片</a>）</sub>
 
 ---
 
@@ -166,13 +169,13 @@ npx --yes https://github.com/khalildai/raft-lite/releases/download/v0.1.0/raft-l
 
 ### 方式一：一行 `npx` 免克隆直接体验（推荐）
 
-无需克隆仓库与手动构建，一行命令拉取 `v0.1.0` 预构建产物并启动工作台：
+无需克隆仓库与手动构建，一行命令拉取 `v0.1.0` 预构建产物并启动工作台（或直接执行简写 `npx --yes khalildai/raft-lite`）：
 
 ```bash
 npx --yes https://github.com/khalildai/raft-lite/releases/download/v0.1.0/raft-lite-0.1.0.tgz
 ```
 
-> 发布至 npm 官方源后亦可直接执行 `npx raft-lite`。
+> 使用 `npx --yes khalildai/raft-lite` 亦可直接从 GitHub 拉取源码并自动完成本地构建启动；发布至 npm 官方源后支持 `npx raft-lite`。
 
 ### 方式二：源码克隆与本地构建
 

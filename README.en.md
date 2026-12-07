@@ -16,9 +16,12 @@
 ```bash
 # Try in 1 line without cloning (requires Node.js >= 24, opens http://127.0.0.1:7420):
 npx --yes https://github.com/khalildai/raft-lite/releases/download/v0.1.0/raft-lite-0.1.0.tgz
+# Or run via short GitHub spec (auto-builds locally): npx --yes khalildai/raft-lite
 ```
 
 ![raft-lite 17s live recording: /team instant 3-agent setup in #assistant -> @mention dispatch -> real-time read / edit / bash trace drawer](./docs/images/hero_demo.gif)
+
+<sub>🎬 17s live recording: <code>/team</code> instant 3-agent setup in <code>#assistant</code> → <code>@laozhou</code> dispatch → live <code>read / edit / bash</code> execution drawer (<a href="https://github.com/khalildai/raft-lite/releases/download/v0.1.0/raft-lite-demo.mp4">watch / download 1920×1214 HD MP4</a>)</sub>
 
 ---
 
@@ -168,7 +171,7 @@ Further reading (Chinese design docs): [Product Positioning (`docs/POSITIONING.m
 npx --yes https://github.com/khalildai/raft-lite/releases/download/v0.1.0/raft-lite-0.1.0.tgz
 ```
 
-> Once published to the npm registry, `npx raft-lite` works identically.
+> You can also run the short GitHub spec `npx --yes khalildai/raft-lite` (auto-builds on install); once published to the npm registry, `npx raft-lite` works identically.
 
 ### Option 2: Build & Run from Source
 
@@ -183,7 +186,7 @@ pnpm start
 `raft-lite` binds to `http://127.0.0.1:7420` by default and opens your browser automatically:
 
 1. **Initialize Chief Assistant**: Pick any detected local engine on first launch (takes ~10 seconds).
-2. **Spin Up a Team in One Prompt**: Click `+ 搭团队频道` (`/team`) in `#assistant`, choose a team recipe and local repository path, and let the Chief Assistant recruit your agents and create the channel.
+2. **Spin Up a Team in One Prompt**: Type `/team` (or click `+ 搭团队频道`) in `#assistant`, choose a team recipe and local repository path, and let the Chief Assistant recruit your agents and create the channel.
 3. **Collaborate & Inspect Traces**: `@mention` teammates inside your project channel and click any inline task link (`↳ #1 ...`) to watch live `read / edit / bash` execution logs in the right-hand drawer.
 
 ### Daemon Lifecycle & Terminal `raftlite` CLI
