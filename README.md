@@ -3,15 +3,23 @@
 **AI 原生的轻量化本地多 Agent 协作工作台 —— 把本机多个 Coding Agent 组建成你的私人工程团队，极致轻量，数据永不出本机。**  
 *An AI-native, ultra-lightweight local workspace for your agent team. Zero cloud, zero bloat, 100% on your machine, secure by architecture.*
 
+**简体中文** · [English](./README.en.md)
+
 [![Philosophy](https://img.shields.io/badge/design-AI_Native-18181A?style=flat-square)](#四大核心理念)
 [![Architecture](https://img.shields.io/badge/raft-Single_Process_%C2%B7_SQLite-27272A?style=flat-square)](#系统架构与本地数据布局)
 [![Runtime](https://img.shields.io/badge/local-127.0.0.1_Zero--Trust-3F3F46?style=flat-square)](#04--架构级安全物理隔离而非一纸承诺)
 [![Security](https://img.shields.io/badge/security-Zero_Cloud_%C2%B7_3--Tier_RBAC-52525B?style=flat-square)](#04--架构级安全物理隔离而非一纸承诺)
 [![Node](https://img.shields.io/badge/node-%3E%3D24-71717A?style=flat-square)](#快速开始)
+[![Release](https://img.shields.io/github/v/release/khalildai/raft-lite?style=flat-square&color=71717A)](https://github.com/khalildai/raft-lite/releases/tag/v0.1.0)
 [![Engine Host](https://img.shields.io/badge/powered_by-%40botiverse%2Foar-71717A?style=flat-square)](https://github.com/botiverse/oar)
 [![License: MIT](https://img.shields.io/badge/license-MIT-71717A?style=flat-square)](./LICENSE)
 
-![raft-lite 多 Agent 项目频道协作与右侧 OAR 任务执行记录](./docs/images/ui_05_chat_task_drawer.png)
+```bash
+# 一行免克隆体验（需 Node.js >= 24，自动打开 http://127.0.0.1:7420）：
+npx --yes https://github.com/khalildai/raft-lite/releases/download/v0.1.0/raft-lite-0.1.0.tgz
+```
+
+![raft-lite 17 秒实录：在 #assistant 敲 /team 秒建三人组 → @ 派单 → 右侧抽屉实时滚动 read / edit / bash 执行记录](./docs/images/hero_demo.gif)
 
 ---
 
@@ -153,10 +161,20 @@
 ### 环境要求
 
 - **Node.js** `>= 24`（直接使用内置 `node:sqlite`，无需 Python / C++ 编译工具链）
-- **pnpm** 包管理器
 - 本机已安装至少一个受支持的 Agent CLI（如 `claude`、`codex`、`kimi`、`dsh`、`opencode`、`qwen` 等，支持复用已有登录态或启动后按需配置本地 API Key）
+- （可选，仅源码构建时需要）**pnpm** 包管理器
 
-### 安装与启动
+### 方式一：一行 `npx` 免克隆直接体验（推荐）
+
+无需克隆仓库与手动构建，一行命令拉取 `v0.1.0` 预构建产物并启动工作台：
+
+```bash
+npx --yes https://github.com/khalildai/raft-lite/releases/download/v0.1.0/raft-lite-0.1.0.tgz
+```
+
+> 发布至 npm 官方源后亦可直接执行 `npx raft-lite`。
+
+### 方式二：源码克隆与本地构建
 
 ```bash
 git clone https://github.com/khalildai/raft-lite.git
@@ -185,6 +203,7 @@ raftlite doctor --json                         # 输出机器可读 JSON 健康�
 raftlite stop                                  # 优雅停止本机正在运行的守护进程
 raftlite start --port 7420                     # 指定本机监听端口（亦可通过 RAFTLITE_PORT 设置）
 raftlite start --home ~/.raftlite-dev          # 指定完全隔离的本地数据目录（配合 RAFTLITE_HOME 使用）
+raftlite --version                             # 查看当前 CLI 版本号
 ```
 
 ---

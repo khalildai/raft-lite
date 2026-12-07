@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
@@ -343,10 +343,26 @@ async function startServer(args: string[]): Promise<void> {
   }
 }
 
+function readPackageVersion(): string {
+  try {
+    const selfFilePath = fileURLToPath(import.meta.url);
+    const pkgPath = resolve(dirname(selfFilePath), "../../package.json");
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
+    return pkg.version || "0.1.0";
+  } catch {
+    return "0.1.0";
+  }
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const cmd = argv[0];
   const firstNonFlag = argv.find((a) => !a.startsWith("-"));
+
+  if (cmd === "--version" || cmd === "-v" || cmd === "version") {
+    console.log(readPackageVersion());
+    return;
+  }
 
   if (cmd === "stop") {
     const code = await stopServer(argv.slice(1));
@@ -391,6 +407,7 @@ async function main(): Promise<void> {
         "  raftlite [start] [--port 7420] [--no-open] [--home ~/.raftlite]",
         "  raftlite stop    [--home ~/.raftlite]",
         "  raftlite doctor  [--json]",
+        "  raftlite --version | -v",
         "",
         "AI-Native 管理与协作 CLI (自动读取 ~/.raftlite/runtime.json，所有命令支持 --json):",
         "  raftlite overview | status",

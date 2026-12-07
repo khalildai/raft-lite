@@ -1,9 +1,20 @@
 {
   "name": "raft-lite",
   "version": "0.1.0",
-  "private": true,
   "license": "MIT",
   "description": "Ultra-lightweight local multi-agent workspace with channels and tasks, powered by OAR and SQLite.",
+  "keywords": [
+    "ai-agent",
+    "multi-agent",
+    "coding-agent",
+    "local-first",
+    "claude-code",
+    "codex",
+    "sqlite",
+    "oar",
+    "cli",
+    "workspace"
+  ],
   "homepage": "https://github.com/khalildai/raft-lite#readme",
   "repository": {
     "type": "git",
@@ -13,18 +24,32 @@
     "url": "https://github.com/khalildai/raft-lite/issues"
   },
   "type": "module",
+  "main": "./dist/cli/main.js",
   "engines": {
     "node": ">=24"
   },
   "bin": {
+    "raft-lite": "./dist/cli/main.js",
     "raftlite": "./dist/cli/main.js"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.map",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
   },
   "scripts": {
     "dev:server": "node --watch src/cli/main.ts start --no-open",
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
     "build:server": "tsc -p tsconfig.build.json && chmod +x dist/cli/main.js",
-    "build": "pnpm build:web && pnpm build:server",
+    "build": "rm -rf dist && pnpm build:web && pnpm build:server",
+    "prepack": "pnpm build",
     "start": "node dist/cli/main.js start",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
     "test": "vitest run"
