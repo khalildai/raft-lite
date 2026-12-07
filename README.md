@@ -9,6 +9,7 @@
 [![Security](https://img.shields.io/badge/security-Zero_Cloud_%C2%B7_3--Tier_RBAC-52525B?style=flat-square)](#04--架构级安全物理隔离而非一纸承诺)
 [![Node](https://img.shields.io/badge/node-%3E%3D24-71717A?style=flat-square)](#快速开始)
 [![Engine Host](https://img.shields.io/badge/powered_by-%40botiverse%2Foar-71717A?style=flat-square)](https://github.com/botiverse/oar)
+[![License: MIT](https://img.shields.io/badge/license-MIT-71717A?style=flat-square)](./LICENSE)
 
 ![raft-lite 多 Agent 项目频道协作与右侧 OAR 任务执行记录](./docs/images/ui_05_chat_task_drawer.png)
 
@@ -254,3 +255,10 @@ pnpm typecheck    # 前后端严格 TypeScript 类型检查
 pnpm test         # 运行 Vitest 全量测试套件
 pnpm build        # 构建生产前端静态包 (dist/web) 与 CLI 产物 (dist/cli)
 ```
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](./LICENSE) 开源。
+

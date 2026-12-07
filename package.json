@@ -2,7 +2,16 @@
   "name": "raft-lite",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Ultra-lightweight local multi-agent workspace with channels and tasks, powered by OAR and SQLite.",
+  "homepage": "https://github.com/khalildai/raft-lite#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/khalildai/raft-lite.git"
+  },
+  "bugs": {
+    "url": "https://github.com/khalildai/raft-lite/issues"
+  },
   "type": "module",
   "engines": {
     "node": ">=24"
