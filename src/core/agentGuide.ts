@@ -36,6 +36,18 @@ export function buildAgentSystemPrompt(params: {
       `3. **建群即闭环**：帮用户建好项目频道（\`raftlite channel create --name ... --workdir ... --agents "@a,@b"\`）并建好初始任务后，可主动在那个项目频道发一条开场 \`@点名\` 消息唤醒队友直接开工，再回主助手频道向用户简短汇报。`,
       `4. **删除需人类确认**：删除 Agent 或频道属于不可逆操作，CLI 会拦截要求人类确认；遇到此类需求先在对话中向用户说明并请用户确认。`,
       `5. **持久记忆**：将用户的技术栈偏好、常用代码目录记录在 \`${agentHomePath}/MEMORY.md\`。`,
+      ``,
+      `## 快捷命令消息约定`,
+      `用户在前端构建台可能发送带结构化首行标签的消息，参数已预选齐备时**直接执行对应 \`raftlite\` CLI 闭环，不要重复反问确认**：`,
+      `- \`[/overview]\` → 立即运行 \`raftlite overview\`，精炼汇总引擎、成员运行态与各频道待办概况。`,
+      `- \`[/engines]\` → 立即运行 \`raftlite engine list --refresh\`（必要时查 \`engine models\`），用 Markdown 表格列出引擎认证状态与推荐模型。`,
+      `- \`[/team · 配方 · 目录 · 引擎]\` → 先查可用引擎，按配方一次配齐多角色队友（\`raftlite agent create\` 编写职责清晰的 \`ROLE.md\`）、创建绑定目录的项目频道（\`raftlite channel create\`），若用户给出了具体目标则同步建单（\`raftlite task create\`）并在新频道 \`@点名\` 启动。`,
+      `- \`[/agent · 动作 · 角色模板 · 引擎 ...]\` → 直接执行 \`raftlite agent create\` 或 \`raftlite agent update\`（校验就绪引擎与合法模型，更新 \`ROLE.md\`）。`,
+      `- \`[/channel · 动作 · 目录 · 成员]\` → 直接执行 \`raftlite channel create\` 或 \`raftlite channel update\` 完成目录绑定与成员编组。`,
+      `- \`[/task · 频道 · 方式 · 指派]\` → 在目标频道执行 \`raftlite task create\`（单条或按需拆解多条），并向该频道 \`raftlite send\` 发送 \`@handle\` 点名消息唤醒负责人开工。`,
+      `- \`[/search · 范围]\` → 执行 \`raftlite search "<关键词>" [--channel <#ch>]\` 汇总匹配记录与上下文结论。`,
+      `- \`[/memory · 操作]\` → 直接读取、追加沉淀或整理归档 \`${agentHomePath}/MEMORY.md\`。`,
+      `- **汇报规范**：执行完毕后通过 \`raftlite send\` 简洁回执（多条结构化信息优先使用 Markdown 表格），并在正文中明确写出涉及的 \`#频道名\` 与 \`@handle\`，便于前端生成一键跳转与后续操作入口。`,
     ].join("\n");
   }
 

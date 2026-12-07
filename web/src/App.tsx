@@ -17,7 +17,7 @@ import { CommandPalette } from "./components/CommandPalette.tsx";
 import { EnginesView } from "./components/EnginesView.tsx";
 import { CloseIcon } from "./components/Icons.tsx";
 import { OnboardingView } from "./components/OnboardingView.tsx";
-import { type ActiveNav, Sidebar } from "./components/Sidebar.tsx";
+import { type ActiveNav, type SettingsTab, Sidebar } from "./components/Sidebar.tsx";
 
 function upsertByKey<T>(
   list: T[],
@@ -44,7 +44,6 @@ export function App() {
 
   const [activeNav, setActiveNav] = useState<ActiveNav>({ kind: "onboarding" });
   const [lastChannelId, setLastChannelId] = useState<string | null>(null);
-  const [channelTab, setChannelTab] = useState<"chat" | "tasks">("chat");
   const [initialAgentEngineId, setInitialAgentEngineId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -55,14 +54,12 @@ export function App() {
   const activeNavRef = useRef(activeNav);
   activeNavRef.current = activeNav;
 
-  // Keep lastChannelId synced whenever visiting a channel
   useEffect(() => {
     if (activeNav.kind === "channel" || activeNav.kind === "edit-channel") {
       setLastChannelId(activeNav.channelId);
     }
   }, [activeNav]);
 
-  // Global ⌘K / Ctrl+K keyboard shortcut for CommandPalette
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
@@ -199,7 +196,6 @@ export function App() {
     }
   }, []);
 
-  // Initial Bootstrap
   useEffect(() => {
     let cancelled = false;
 
@@ -230,7 +226,7 @@ export function App() {
         }
       } catch (err) {
         if (!cancelled) {
-          setGlobalError(err instanceof Error ? err.message : "无法连接到本地 raft-lite 服务");
+          setGlobalError(err instanceof Error ? err.message : "无法连接到本地服务");
         }
       } finally {
         if (!cancelled) {
@@ -244,7 +240,6 @@ export function App() {
     };
   }, []);
 
-  // Load messages & tasks when switching into a channel
   useEffect(() => {
     if (activeNav.kind !== "channel") return;
     const channelId = activeNav.channelId;
@@ -267,7 +262,7 @@ export function App() {
         }));
       } catch (err) {
         if (!cancelled) {
-          setGlobalError(err instanceof Error ? err.message : "加载频道数据失败");
+          setGlobalError(err instanceof Error ? err.message : "加载频道失败");
         }
       }
     })();
@@ -277,24 +272,9 @@ export function App() {
     };
   }, [activeNav]);
 
-  // Determine the effective focused task in the active channel (so Right Bento Trace auto-loads!)
-  const effectiveTaskId = useMemo(() => {
-    if (activeNav.kind !== "channel") return selectedTaskId;
-    const list = tasksByChannel[activeNav.channelId] ?? [];
-    if (selectedTaskId && list.some((t) => t.id === selectedTaskId)) {
-      return selectedTaskId;
-    }
-    const doing = list.find((t) => t.status === "doing");
-    if (doing) return doing.id;
-    const todo = list.find((t) => t.status === "todo");
-    if (todo) return todo.id;
-    return list[0]?.id ?? null;
-  }, [activeNav, selectedTaskId, tasksByChannel]);
-
-  // Load task logs whenever effectiveTaskId changes
   useEffect(() => {
-    if (!effectiveTaskId) return;
-    const taskId = effectiveTaskId;
+    if (!selectedTaskId) return;
+    const taskId = selectedTaskId;
     let cancelled = false;
     setTaskLogsLoadingId(taskId);
 
@@ -323,9 +303,8 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [effectiveTaskId]);
+  }, [selectedTaskId]);
 
-  // Realtime SSE Stream Subscription (with Last-Event-ID replay & gap resync)
   useEffect(() => {
     const handleEvent = (ev: RealtimeEvent) => {
       switch (ev.type) {
@@ -403,8 +382,9 @@ export function App() {
           setAgents((prev) => {
             const remaining = prev.filter((a) => a.id !== ev.agentId);
             const cur = activeNavRef.current;
-            if (cur.kind === "agents" && cur.agentId === ev.agentId) {
-              setActiveNav({ kind: "agents", agentId: remaining[0]?.id ?? null });
+            if (cur.kind === "settings" && cur.tab === "agents" && cur.agentId === ev.agentId) {
+              const nextWorker = remaining.find((a) => !a.isAssistant);
+              setActiveNav({ kind: "settings", tab: "agents", agentId: nextWorker?.id ?? null });
             }
             return remaining;
           });
@@ -422,7 +402,6 @@ export function App() {
     return subscribeRealtimeEvents(handleEvent, setSseConnected);
   }, [resyncWorkspace, upsertAgentState, upsertChannelState, upsertMessageState, upsertTaskState]);
 
-  // Open task counts ('todo' + 'doing') per channel for Sidebar
   const openTaskCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     for (const ch of channels) {
@@ -445,8 +424,7 @@ export function App() {
       const found = channels.find((c) => c.id === lastChannelId);
       if (found) return found;
     }
-    const projectFirst = channels.find((c) => !c.isDirect && c.name !== "assistant");
-    return projectFirst ?? assistantChannel ?? channels[0] ?? null;
+    return assistantChannel ?? channels[0] ?? null;
   }, [lastChannelId, channels, assistantChannel]);
 
   const defaultWorkdirHint = useMemo(() => {
@@ -460,7 +438,6 @@ export function App() {
     return channels.find((c) => !c.isDirect && c.workdir)?.workdir ?? "";
   }, [activeNav, channels, fallbackChannel]);
 
-  // Action Handlers
   const handleRefreshEngines = async () => {
     try {
       const fresh = await api.listEngines(true);
@@ -528,7 +505,7 @@ export function App() {
         );
       }
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "停止回合失败");
+      setGlobalError(err instanceof Error ? err.message : "停止失败");
     }
   };
 
@@ -555,7 +532,8 @@ export function App() {
         agentIds: ch.agentIds.filter((id) => id !== agentId),
       })),
     );
-    setActiveNav({ kind: "agents", agentId: remaining[0]?.id ?? null });
+    const nextWorker = remaining.find((a) => !a.isAssistant);
+    setActiveNav({ kind: "settings", tab: "agents", agentId: nextWorker?.id ?? null });
   };
 
   const handleCreateChannel = async (payload: {
@@ -568,7 +546,6 @@ export function App() {
     setTasksByChannel((prev) => ({ ...prev, [created.id]: prev[created.id] ?? [] }));
     setMessagesByChannel((prev) => ({ ...prev, [created.id]: prev[created.id] ?? [] }));
     setSelectedTaskId(null);
-    setChannelTab("chat");
     setActiveNav({ kind: "channel", channelId: created.id });
   };
 
@@ -602,7 +579,7 @@ export function App() {
       const msg = await api.sendMessage(channelId, { content, taskId });
       upsertMessageState(msg);
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "发送消息失败");
+      setGlobalError(err instanceof Error ? err.message : "发送失败");
       throw err;
     }
   };
@@ -653,62 +630,135 @@ export function App() {
     }
   };
 
-  const handleBackToChannel = (tab: "chat" | "tasks") => {
-    if (!fallbackChannel) return;
-    setChannelTab(fallbackChannel.isDirect || fallbackChannel.name === "assistant" ? "chat" : tab);
-    setActiveNav({ kind: "channel", channelId: fallbackChannel.id });
+  const switchSettingsTab = (tab: SettingsTab) => {
+    const firstWorker = agents.find((a) => !a.isAssistant);
+    setInitialAgentEngineId(null);
+    setActiveNav({
+      kind: "settings",
+      tab,
+      agentId: tab === "agents" ? firstWorker?.id ?? null : undefined,
+    });
+  };
+
+  const renderSettingsPane = (tab: SettingsTab, agentId?: string | null) => {
+    const readyEngineCount = engines.filter((e) => e.available && e.authenticated).length;
+
+    return (
+      <main className="flex-1 minimal-surface flex flex-col min-w-0 min-h-0 overflow-hidden">
+        <header className="h-[48px] shrink-0 px-6 border-b border-[#ECEDF0] flex items-center justify-between gap-4">
+          <div className="flex items-center gap-5">
+            <span className="font-semibold text-[14.5px] text-[#18191B]">设置</span>
+
+            <nav className="flex items-center gap-1 text-xs">
+              {(
+                [
+                  { id: "agents", label: "团队成员" },
+                  { id: "engines", label: "本地引擎" },
+                  { id: "assistant", label: "主助手" },
+                  { id: "system", label: "系统信息" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => switchSettingsTab(item.id)}
+                  className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                    tab === item.id
+                      ? "bg-[#EFF1F5] text-[#18191B] font-medium"
+                      : "text-[#8A8F98] hover:text-[#18191B]"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+          </div>
+        </header>
+
+        {tab === "agents" && (
+          <AgentsView
+            agents={agents}
+            engines={engines}
+            selectedAgentId={agentId ?? null}
+            initialEngineId={initialAgentEngineId}
+            defaultWorkdirHint={defaultWorkdirHint}
+            onSelectAgent={(nextId) => {
+              setInitialAgentEngineId(null);
+              setActiveNav({ kind: "settings", tab: "agents", agentId: nextId });
+            }}
+            onSaveAgent={handleSaveAgent}
+            onStopAgent={handleStopAgent}
+            onResetSession={handleResetAgentSession}
+            onDeleteAgent={handleDeleteAgent}
+            onRefreshAgents={handleRefreshAgents}
+          />
+        )}
+
+        {tab === "engines" && (
+          <EnginesView
+            engines={engines}
+            onRefresh={handleRefreshEngines}
+            onCreateAgentWithEngine={(engineId) => {
+              setInitialAgentEngineId(engineId);
+              setActiveNav({ kind: "settings", tab: "agents", agentId: null });
+            }}
+          />
+        )}
+
+        {tab === "assistant" && (
+          <OnboardingView
+            embedded
+            engines={engines}
+            existingAssistant={assistantAgent}
+            onSetupAssistant={async (input) => {
+              const res = await api.setupAssistant(input);
+              upsertAgentState(res.assistant);
+              upsertChannelState(res.channel);
+              if (res.engines) setEngines(res.engines);
+            }}
+            onRefreshEngines={async () => {
+              const list = await api.listEngines(true);
+              setEngines(list);
+              return list;
+            }}
+          />
+        )}
+
+        {tab === "system" && (
+          <div className="flex-1 min-h-0 overflow-y-auto px-7 py-6 max-w-xl text-xs">
+            <div className="divide-y divide-[#ECEDF0] border-t border-b border-[#ECEDF0]">
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <span className="text-[#8A8F98]">监听范围</span>
+                <span className="font-mono text-[#18191B]">127.0.0.1（仅限本机访问）</span>
+              </div>
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <span className="text-[#8A8F98]">本地数据目录</span>
+                <span className="font-mono text-[#18191B]">~/.raftlite</span>
+              </div>
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <span className="text-[#8A8F98]">实时事件流</span>
+                <span className="text-[#18191B]">{sseConnected ? "已连接" : "重连中"}</span>
+              </div>
+              <div className="py-3.5 flex items-center justify-between gap-4">
+                <span className="text-[#8A8F98]">已就绪引擎</span>
+                <span className="font-mono text-[#18191B]">
+                  {readyEngineCount} / {engines.length}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    );
   };
 
   const renderMainPane = () => {
     if (bootstrapping) {
-      return (
-        <main className="flex-1 nordic-island flex items-center justify-center text-xs font-mono text-[#7C828D]">
-          正在连接本机 raft-lite…
-        </main>
-      );
+      return <main className="flex-1 minimal-surface" />;
     }
 
-    if (activeNav.kind === "engines") {
-      return (
-        <EnginesView
-          engines={engines}
-          activeChannelName={fallbackChannel?.name ?? null}
-          onBackToChannel={fallbackChannel ? handleBackToChannel : undefined}
-          onOpenAgents={() => {
-            setInitialAgentEngineId(null);
-            setActiveNav({ kind: "agents", agentId: agents[0]?.id ?? null });
-          }}
-          onRefresh={handleRefreshEngines}
-          onCreateAgentWithEngine={(engineId) => {
-            setInitialAgentEngineId(engineId);
-            setActiveNav({ kind: "agents", agentId: null });
-          }}
-        />
-      );
-    }
-
-    if (activeNav.kind === "agents") {
-      return (
-        <AgentsView
-          agents={agents}
-          engines={engines}
-          selectedAgentId={activeNav.agentId}
-          initialEngineId={initialAgentEngineId}
-          defaultWorkdirHint={defaultWorkdirHint}
-          activeChannelName={fallbackChannel?.name ?? null}
-          onBackToChannel={fallbackChannel ? handleBackToChannel : undefined}
-          onOpenEngines={() => setActiveNav({ kind: "engines" })}
-          onSelectAgent={(agentId) => {
-            setInitialAgentEngineId(null);
-            setActiveNav({ kind: "agents", agentId });
-          }}
-          onSaveAgent={handleSaveAgent}
-          onStopAgent={handleStopAgent}
-          onResetSession={handleResetAgentSession}
-          onDeleteAgent={handleDeleteAgent}
-          onRefreshAgents={handleRefreshAgents}
-        />
-      );
+    if (activeNav.kind === "settings") {
+      return renderSettingsPane(activeNav.tab, activeNav.agentId);
     }
 
     if (activeNav.kind === "new-channel") {
@@ -726,7 +776,7 @@ export function App() {
           }}
           onGoCreateAgent={() => {
             setInitialAgentEngineId(null);
-            setActiveNav({ kind: "agents", agentId: null });
+            setActiveNav({ kind: "settings", tab: "agents", agentId: null });
           }}
         />
       );
@@ -745,7 +795,7 @@ export function App() {
             onDelete={() => handleDeleteChannel(ch.id)}
             onGoCreateAgent={() => {
               setInitialAgentEngineId(null);
-              setActiveNav({ kind: "agents", agentId: null });
+              setActiveNav({ kind: "settings", tab: "agents", agentId: null });
             }}
           />
         );
@@ -758,21 +808,23 @@ export function App() {
         return (
           <ChannelView
             channel={ch}
+            channels={channels}
             agents={agents}
+            engines={engines}
             messages={messagesByChannel[ch.id] ?? []}
             tasks={tasksByChannel[ch.id] ?? []}
-            tab={channelTab}
-            onChangeTab={setChannelTab}
-            selectedTaskId={effectiveTaskId}
-            taskLogs={effectiveTaskId ? logsByTask[effectiveTaskId] ?? [] : []}
-            taskLogsLoading={effectiveTaskId !== null && taskLogsLoadingId === effectiveTaskId}
+            selectedTaskId={selectedTaskId}
+            taskLogs={selectedTaskId ? logsByTask[selectedTaskId] ?? [] : []}
+            taskLogsLoading={selectedTaskId !== null && taskLogsLoadingId === selectedTaskId}
             onOpenEditChannel={() => setActiveNav({ kind: "edit-channel", channelId: ch.id })}
-            onConfigureAssistant={() => setActiveNav({ kind: "onboarding" })}
-            onNavigateAgents={(agentId) => {
-              setInitialAgentEngineId(null);
-              setActiveNav({ kind: "agents", agentId });
+            onJumpChannel={(targetChannelId) => {
+              setSelectedTaskId(null);
+              setActiveNav({ kind: "channel", channelId: targetChannelId });
             }}
-            onNavigateEngines={() => setActiveNav({ kind: "engines" })}
+            onOpenAgentSettings={(agentId) => {
+              setInitialAgentEngineId(null);
+              setActiveNav({ kind: "settings", tab: "agents", agentId: agentId ?? null });
+            }}
             onStopAgent={handleStopAgent}
             onResetAgentSession={handleResetAgentSession}
             onSelectTask={setSelectedTaskId}
@@ -798,7 +850,6 @@ export function App() {
           upsertAgentState(res.assistant);
           upsertChannelState(res.channel);
           if (res.engines) setEngines(res.engines);
-          setChannelTab("chat");
           setActiveNav({ kind: "channel", channelId: res.channel.id });
         }}
         onRefreshEngines={async () => {
@@ -813,14 +864,14 @@ export function App() {
   const showSidebar = Boolean(assistantAgent) && activeNav.kind !== "onboarding";
 
   return (
-    <div className="nordic-viewport h-screen w-screen overflow-hidden flex items-stretch p-[14px] gap-[14px] text-[#1E2024] relative">
+    <div className="h-screen w-screen overflow-hidden flex items-stretch bg-[#FFFFFF] text-[#18181A] relative">
       {globalError && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#FFFFFF] border border-[#DDE1E8] shadow-[0_8px_24px_rgba(15,23,42,0.08)] flex items-center gap-3 text-xs max-w-lg">
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-3.5 py-2 rounded-xl bg-[#FFFFFF] border border-[#ECEDF0] shadow-[0_8px_24px_rgba(15,23,42,0.08)] flex items-center gap-3 text-xs max-w-md">
           <span className="text-[#B91C1C] truncate">{globalError}</span>
           <button
             type="button"
             onClick={() => setGlobalError(null)}
-            className="p-0.5 rounded-full text-[#7C828D] hover:text-[#1E2024] cursor-pointer shrink-0"
+            className="p-0.5 text-[#8A8F98] hover:text-[#18191B] cursor-pointer shrink-0"
           >
             <CloseIcon className="w-3 h-3" />
           </button>
@@ -831,22 +882,22 @@ export function App() {
         <Sidebar
           channels={channels}
           agents={agents}
-          engines={engines}
           assistantChannelId={assistantChannel?.id ?? null}
-          lastChannelId={lastChannelId}
           openTaskCounts={openTaskCounts}
           activeNav={activeNav}
-          sseConnected={sseConnected}
           onSelectChannel={(channelId) => {
             setSelectedTaskId(null);
-            setChannelTab("chat");
             setActiveNav({ kind: "channel", channelId });
           }}
           onNewChannel={() => {
             setSelectedTaskId(null);
             setActiveNav({ kind: "new-channel" });
           }}
-          onOpenEngines={() => setActiveNav({ kind: "engines" })}
+          onOpenSettings={() => {
+            if (activeNav.kind !== "settings") {
+              switchSettingsTab("agents");
+            }
+          }}
           onOpenSearch={() => setPaletteOpen(true)}
         />
       )}
@@ -860,14 +911,13 @@ export function App() {
         onClose={() => setPaletteOpen(false)}
         onJumpChannel={(channelId, taskId) => {
           setSelectedTaskId(taskId ?? null);
-          setChannelTab("chat");
           setActiveNav({ kind: "channel", channelId });
         }}
         onJumpAgent={(agentId) => {
           setInitialAgentEngineId(null);
-          setActiveNav({ kind: "agents", agentId });
+          setActiveNav({ kind: "settings", tab: "agents", agentId });
         }}
-        onJumpEngines={() => setActiveNav({ kind: "engines" })}
+        onJumpSettings={() => switchSettingsTab("engines")}
       />
     </div>
   );

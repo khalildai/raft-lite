@@ -3,69 +3,74 @@
 @layer base {
   :root {
     color-scheme: light;
-    /* 08 · Nordic Daylight (北欧晨雾白桦) Monochrome Palette */
-    --mist-bg: #F2F4F7;
-    --island-bg: #FFFFFF;
-    --birch-soft: #F7F8FA;
-    --birch-pill: #F1F3F6;
-    --birch-hover: #E9ECF1;
-    --border-whisper: #ECEEF2;
-    --border-soft: #DDE1E8;
-    --slate-ink: #1E2024;
-    --slate-mid: #4A4F59;
-    --pebble: #7C828D;
-    --pebble-light: #A2A8B4;
+    --bg-canvas: #FFFFFF;
+    --bg-surface: #FFFFFF;
+    --bg-sidebar: #FAFAFC;
+    --bg-subtle: #FAFAFC;
+    --bg-muted: #F4F4F7;
+    --border-hairline: #EAEAEF;
+    --border-strong: #D4D4DC;
+    --ink: #18181A;
+    --ink-secondary: #52525B;
+    --ink-muted: #8E8E96;
 
-    font-family: -apple-system, BlinkMacSystemFont, "Inter", "PingFang SC", "Hiragino Sans GB",
-      "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    --font-sans: BlinkMacSystemFont, -apple-system, "SF Pro Text", "PingFangSC-Light", "PingFang SC",
+      "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+    --font-medium: BlinkMacSystemFont, -apple-system, "SF Pro Text", "PingFangSC-Regular",
+      "PingFang SC", sans-serif;
+    --font-mono: ui-monospace, ".SF NS Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+
+    font-family: var(--font-sans);
   }
 
   html,
   body {
     height: 100%;
     margin: 0;
-    background-color: var(--mist-bg);
-    color: var(--slate-ink);
-    font-size: 13px;
-    line-height: 1.56;
+    background-color: var(--bg-surface);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-weight: 300;
+    font-size: 15.2px;
+    line-height: 1.84;
+    letter-spacing: 0.015em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
   }
 
+  strong,
+  b,
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-medium,
+  .font-semibold {
+    font-family: var(--font-medium);
+    font-weight: 500;
+  }
+
+  input,
+  textarea,
+  select,
+  button {
+    font-family: inherit;
+    font-weight: inherit;
+    letter-spacing: inherit;
+  }
+
   code,
   pre,
   .font-mono {
-    font-family: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
-      monospace;
+    font-family: var(--font-mono);
+    font-weight: 400;
+    letter-spacing: 0;
   }
 }
 
-/* Detached Soft Curved Islands Viewport */
-.nordic-viewport {
-  background:
-    radial-gradient(circle at 18% 8%, rgba(255, 255, 255, 0.72), transparent 46%),
-    var(--mist-bg);
-}
-
-.nordic-island {
-  background: var(--island-bg);
-  border: 1px solid var(--border-whisper);
-  border-radius: 20px;
-  box-shadow:
-    0 2px 12px rgba(15, 23, 42, 0.035),
-    0 1px 2px rgba(15, 23, 42, 0.02);
-}
-
-.nordic-float-composer {
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--border-soft);
-  border-radius: 18px;
-  box-shadow:
-    0 8px 26px rgba(15, 23, 42, 0.06),
-    0 1px 3px rgba(15, 23, 42, 0.03);
+.minimal-surface {
+  background: var(--bg-surface);
 }
 
 ::-webkit-scrollbar {
@@ -74,12 +79,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(124, 130, 141, 0.24);
+  background: rgba(142, 142, 150, 0.2);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(124, 130, 141, 0.4);
+  background: rgba(142, 142, 150, 0.36);
 }
 
 ::-webkit-scrollbar-track {
@@ -98,25 +103,11 @@
     transform: scale(1);
   }
   50% {
-    opacity: 0.34;
-    transform: scale(0.84);
+    opacity: 0.3;
+    transform: scale(0.85);
   }
 }
 
 .raft-working-dot {
-  animation: raft-pulse 1.6s ease-in-out infinite;
-}
-
-@keyframes nordic-halo {
-  0%,
-  100% {
-    box-shadow: 0 0 0 2px rgba(30, 32, 36, 0.08);
-  }
-  50% {
-    box-shadow: 0 0 0 5px rgba(30, 32, 36, 0.16);
-  }
-}
-
-.nordic-working-ring {
-  animation: nordic-halo 2.2s ease-in-out infinite;
+  animation: raft-pulse 1.5s ease-in-out infinite;
 }

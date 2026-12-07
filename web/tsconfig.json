@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["src/**/*", "../src/shared/types.ts"]
+  "include": ["src/**/*", "../src/shared/*.ts"]
 }

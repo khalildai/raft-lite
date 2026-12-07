@@ -6,7 +6,7 @@ import type {
   SearchHit,
   TaskRecord,
 } from "../../../src/shared/types.ts";
-import { AgentStatusDot, CloseIcon, SearchIcon, TaskStatusIcon } from "./Icons.tsx";
+import { CloseIcon, SearchIcon, TaskStatusIcon } from "./Icons.tsx";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -15,7 +15,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   onJumpChannel: (channelId: string, taskId?: string | null) => void;
   onJumpAgent: (agentId: string) => void;
-  onJumpEngines: () => void;
+  onJumpSettings: () => void;
 }
 
 type PaletteItem =
@@ -23,7 +23,7 @@ type PaletteItem =
   | { key: string; kind: "agent"; agent: AgentRecord }
   | { key: string; kind: "task"; task: TaskRecord }
   | { key: string; kind: "message"; hit: SearchHit }
-  | { key: string; kind: "engines" };
+  | { key: string; kind: "settings" };
 
 export function CommandPalette({
   open,
@@ -32,10 +32,9 @@ export function CommandPalette({
   onClose,
   onJumpChannel,
   onJumpAgent,
-  onJumpEngines,
+  onJumpSettings,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
-  const [searching, setSearching] = useState(false);
   const [msgHits, setMsgHits] = useState<SearchHit[]>([]);
   const [taskHits, setTaskHits] = useState<TaskRecord[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
@@ -57,12 +56,10 @@ export function CommandPalette({
     if (!q) {
       setMsgHits([]);
       setTaskHits([]);
-      setSearching(false);
       return;
     }
 
     let cancelled = false;
-    setSearching(true);
     const timer = setTimeout(() => {
       api
         .search(q, 15)
@@ -77,9 +74,6 @@ export function CommandPalette({
             setMsgHits([]);
             setTaskHits([]);
           }
-        })
-        .finally(() => {
-          if (!cancelled) setSearching(false);
         });
     }, 110);
 
@@ -97,21 +91,21 @@ export function CommandPalette({
       (c) =>
         !q ||
         c.name.toLowerCase().includes(q) ||
-        (c.isDirect && "助手 主助手 assistant".includes(q)),
+        (c.isDirect && "助手 assistant".includes(q)),
     );
     for (const ch of matchedChannels) {
       list.push({ key: `ch-${ch.id}`, kind: "channel", channel: ch });
     }
 
-    const matchedAgents = agents.filter(
-      (a) =>
-        !q ||
-        a.name.toLowerCase().includes(q) ||
-        a.handle.toLowerCase().includes(q) ||
-        a.engine.toLowerCase().includes(q),
-    );
-    for (const ag of matchedAgents) {
-      list.push({ key: `ag-${ag.id}`, kind: "agent", agent: ag });
+    if (q) {
+      const matchedAgents = agents.filter(
+        (a) =>
+          !a.isAssistant &&
+          (a.name.toLowerCase().includes(q) || a.handle.toLowerCase().includes(q)),
+      );
+      for (const ag of matchedAgents) {
+        list.push({ key: `ag-${ag.id}`, kind: "agent", agent: ag });
+      }
     }
 
     for (const t of taskHits) {
@@ -122,8 +116,8 @@ export function CommandPalette({
       list.push({ key: `msg-${h.seq}`, kind: "message", hit: h });
     }
 
-    if (!q || "本地引擎 engines oar".includes(q)) {
-      list.push({ key: "nav-engines", kind: "engines" });
+    if (!q || "设置 引擎 成员 settings engines".includes(q)) {
+      list.push({ key: "nav-settings", kind: "settings" });
     }
 
     return list;
@@ -137,13 +131,6 @@ export function CommandPalette({
         onJumpChannel(item.channel.id, null);
         break;
       case "agent":
-        if (item.agent.isAssistant) {
-          const asstCh = channels.find((c) => c.isDirect || c.name === "assistant");
-          if (asstCh) {
-            onJumpChannel(asstCh.id, null);
-            return;
-          }
-        }
         onJumpAgent(item.agent.id);
         break;
       case "task":
@@ -152,8 +139,8 @@ export function CommandPalette({
       case "message":
         onJumpChannel(item.hit.channelId, item.hit.taskId ?? null);
         break;
-      case "engines":
-        onJumpEngines();
+      case "settings":
+        onJumpSettings();
         break;
     }
   };
@@ -163,15 +150,14 @@ export function CommandPalette({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 bg-[#1E2024]/20 backdrop-blur-[4px] flex items-start justify-center pt-[12vh] p-4 z-50"
+      className="fixed inset-0 bg-[#18191B]/20 backdrop-blur-[2px] flex items-start justify-center pt-[14vh] p-4 z-50"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[540px] rounded-[20px] bg-[#FFFFFF] border border-[#ECEEF2] shadow-[0_20px_54px_rgba(15,23,42,0.12)] overflow-hidden text-xs"
+        className="w-full max-w-[480px] rounded-2xl bg-[#FFFFFF] border border-[#ECEDF0] shadow-[0_20px_50px_rgba(15,23,42,0.12)] overflow-hidden text-xs"
       >
-        {/* Search Input */}
-        <div className="px-4 py-3.5 border-b border-[#ECEEF2] flex items-center gap-2.5 bg-[#F7F8FA]">
-          <SearchIcon className="w-4 h-4 text-[#7C828D] shrink-0" />
+        <div className="px-4 py-3 border-b border-[#ECEDF0] flex items-center gap-2.5">
+          <SearchIcon className="w-4 h-4 text-[#8A8F98] shrink-0" />
           <input
             ref={inputRef}
             type="text"
@@ -198,36 +184,28 @@ export function CommandPalette({
                 executeItem(items[activeIdx] ?? items[0]);
               }
             }}
-            placeholder="SQLite FTS5 全文检索消息、任务，或跳转 #频道 / @成员…"
-            className="flex-1 bg-transparent text-[13.5px] text-[#1E2024] placeholder:text-[#A2A8B4] outline-none"
+            placeholder="搜索消息、任务或频道…"
+            className="flex-1 bg-transparent text-[13.5px] text-[#18191B] placeholder:text-[#8A8F98] outline-none"
           />
-          {searching ? (
-            <span className="font-mono text-[10.5px] text-[#7C828D]">检索中…</span>
-          ) : (
-            <kbd className="font-mono text-[10.5px] px-2 py-0.5 rounded-full bg-[#FFFFFF] border border-[#ECEEF2] text-[#7C828D]">
-              ESC
-            </kbd>
-          )}
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded-full text-[#7C828D] hover:text-[#1E2024] hover:bg-[#ECEEF2] cursor-pointer"
+            className="p-1 rounded-lg text-[#8A8F98] hover:text-[#18191B] cursor-pointer"
           >
             <CloseIcon />
           </button>
         </div>
 
-        {/* Results List */}
-        <div className="max-h-[360px] overflow-y-auto p-2 space-y-0.5">
+        <div className="max-h-[340px] overflow-y-auto p-1.5 space-y-0.5">
           {items.length === 0 ? (
-            <div className="py-10 text-center text-[#7C828D]">未找到匹配的本机记录</div>
+            <div className="py-8 text-center text-[#8A8F98]">无匹配结果</div>
           ) : (
             items.map((item, idx) => {
               const active = idx === activeIdx;
-              const baseCls = `w-full px-3 py-2.5 rounded-[12px] text-left flex items-center justify-between gap-3 transition cursor-pointer ${
+              const baseCls = `w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-3 transition cursor-pointer ${
                 active
-                  ? "bg-[#F1F3F6] text-[#1E2024]"
-                  : "bg-[#FFFFFF] text-[#4A4F59] hover:bg-[#F7F8FA]"
+                  ? "bg-[#EFF1F5] text-[#18191B]"
+                  : "text-[#52565E] hover:bg-[#F7F8FA]"
               }`;
 
               if (item.kind === "channel") {
@@ -240,11 +218,8 @@ export function CommandPalette({
                     onClick={() => executeItem(item)}
                     className={baseCls}
                   >
-                    <span className="font-semibold text-[#1E2024] truncate">
-                      {isAsst ? "● 全局主助手 (#assistant)" : `#${item.channel.name}`}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-full bg-[#F7F8FA] border border-[#ECEEF2] font-mono text-[10.5px] text-[#7C828D] shrink-0">
-                      频道
+                    <span className="font-medium text-[#18191B] truncate">
+                      {isAsst ? "助手" : `# ${item.channel.name}`}
                     </span>
                   </button>
                 );
@@ -259,16 +234,13 @@ export function CommandPalette({
                     onClick={() => executeItem(item)}
                     className={baseCls}
                   >
-                    <span className="flex items-center gap-2 min-w-0 truncate">
-                      <AgentStatusDot status={item.agent.status} />
-                      <span className="font-semibold text-[#1E2024]">{item.agent.name}</span>
-                      <span className="font-mono text-[11px] text-[#7C828D]">
-                        @{item.agent.handle} · {item.agent.engine}
+                    <span className="font-medium text-[#18191B] truncate">
+                      {item.agent.name}{" "}
+                      <span className="font-mono text-[11px] text-[#8A8F98] font-normal ml-1">
+                        @{item.agent.handle}
                       </span>
                     </span>
-                    <span className="px-2 py-0.5 rounded-full bg-[#F7F8FA] border border-[#ECEEF2] font-mono text-[10.5px] text-[#7C828D] shrink-0">
-                      {item.agent.isAssistant ? "主助手" : "ROLE.md"}
-                    </span>
+                    <span className="text-[11px] text-[#8A8F98] shrink-0">成员</span>
                   </button>
                 );
               }
@@ -284,13 +256,13 @@ export function CommandPalette({
                   >
                     <span className="flex items-center gap-2 min-w-0 truncate">
                       <TaskStatusIcon status={item.task.status} />
-                      <span className="font-mono text-[#7C828D]">#{item.task.number}</span>
-                      <span className="font-semibold text-[#1E2024] truncate">
+                      <span className="font-mono text-[#8A8F98]">#{item.task.number}</span>
+                      <span className="font-medium text-[#18191B] truncate">
                         {item.task.title}
                       </span>
                     </span>
-                    <span className="px-2 py-0.5 rounded-full bg-[#F7F8FA] border border-[#ECEEF2] font-mono text-[10.5px] text-[#7C828D] shrink-0">
-                      #{item.task.channelName ?? "channel"}
+                    <span className="text-[11px] text-[#8A8F98] shrink-0">
+                      #{item.task.channelName ?? ""}
                     </span>
                   </button>
                 );
@@ -306,18 +278,14 @@ export function CommandPalette({
                     className={baseCls}
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex items-center gap-2 text-[11px] font-mono text-[#7C828D]">
-                        <span className="text-[#1E2024] font-sans font-semibold">
+                      <div className="text-[11px] text-[#8A8F98]">
+                        <span className="text-[#18191B] font-medium mr-2">
                           {item.hit.senderName}
                         </span>
-                        <span>#{item.hit.channelName}</span>
-                        <span>seq #{item.hit.seq}</span>
+                        #{item.hit.channelName}
                       </div>
-                      <div className="text-[#4A4F59] truncate">{item.hit.snippet}</div>
+                      <div className="text-[#52565E] truncate">{item.hit.snippet}</div>
                     </div>
-                    <span className="px-2 py-0.5 rounded-full bg-[#F7F8FA] border border-[#ECEEF2] font-mono text-[10.5px] text-[#7C828D] shrink-0">
-                      消息
-                    </span>
                   </button>
                 );
               }
@@ -330,10 +298,7 @@ export function CommandPalette({
                   onClick={() => executeItem(item)}
                   className={baseCls}
                 >
-                  <span className="font-semibold text-[#1E2024]">本地引擎与密钥连接</span>
-                  <span className="px-2 py-0.5 rounded-full bg-[#F7F8FA] border border-[#ECEEF2] font-mono text-[10.5px] text-[#7C828D] shrink-0">
-                    OAR
-                  </span>
+                  <span className="font-medium text-[#18191B]">设置</span>
                 </button>
               );
             })

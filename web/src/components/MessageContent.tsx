@@ -1,4 +1,16 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import type { ChannelRecord } from "../../../src/shared/types.ts";
+
+export interface MessageContentProps {
+  content: string;
+  channels?: ChannelRecord[];
+  onJumpChannel?: (channelId: string) => void;
+}
+
+interface InlineRenderContext {
+  channelByName: ReadonlyMap<string, ChannelRecord>;
+  onJumpChannel?: (channelId: string) => void;
+}
 
 interface BlockSegment {
   kind: "text" | "codeblock";
@@ -37,32 +49,116 @@ function splitCodeBlocks(raw: string): BlockSegment[] {
   return segments.length > 0 ? segments : [{ kind: "text", content: raw }];
 }
 
-function renderInlineMentions(text: string, keyPrefix: string): ReactNode[] {
+function renderChannelJumpButton(
+  key: string,
+  channelToken: string,
+  matchedChannel: ChannelRecord,
+  onJumpChannel: (channelId: string) => void,
+): ReactNode {
+  return (
+    <button
+      key={key}
+      type="button"
+      onClick={() => onJumpChannel(matchedChannel.id)}
+      title={`前往 #${matchedChannel.name}`}
+      className="font-mono text-[13.4px] text-[#18181A] underline decoration-[#D4D4DC] hover:decoration-[#18181A] underline-offset-[3px] transition cursor-pointer"
+    >
+      {channelToken}
+    </button>
+  );
+}
+
+function resolveChannelMatch(
+  afterHash: string,
+  channelByName: ReadonlyMap<string, ChannelRecord>,
+): { slug: string; channel: ChannelRecord } | null {
+  if (channelByName.size === 0) return null;
+
+  const fullMatch = /^([a-z0-9_\u4e00-\u9fa5][a-z0-9_\u4e00-\u9fa5-]*)/i.exec(afterHash);
+  if (fullMatch) {
+    const fullSlug = fullMatch[1]!;
+    if (!/^\d+$/.test(fullSlug)) {
+      const found = channelByName.get(fullSlug.toLowerCase());
+      if (found) {
+        return { slug: fullSlug, channel: found };
+      }
+    }
+  }
+
+  const asciiMatch = /^([a-z0-9][a-z0-9_-]*)/i.exec(afterHash);
+  if (asciiMatch) {
+    const asciiSlug = asciiMatch[1]!;
+    if (!/^\d+$/.test(asciiSlug)) {
+      const found = channelByName.get(asciiSlug.toLowerCase());
+      if (found) {
+        return { slug: asciiSlug, channel: found };
+      }
+    }
+  }
+
+  return null;
+}
+
+function renderInlineMentions(
+  text: string,
+  keyPrefix: string,
+  ctx: InlineRenderContext,
+): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const mentionRegex = /(^|[^\w@])(@[\p{L}\p{N}_-]+)/gu;
+  const tokenRegex = /@[\p{L}\p{N}_-]+|#[a-z0-9_\u4e00-\u9fa5][a-z0-9_\u4e00-\u9fa5-]*/giu;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
 
-  while ((match = mentionRegex.exec(text)) !== null) {
-    const prefix = match[1];
-    const mention = match[2];
-    const mentionStart = match.index + prefix.length;
+  while ((match = tokenRegex.exec(text)) !== null) {
+    const tokenStart = match.index;
+    const prevChar = tokenStart > 0 ? text[tokenStart - 1]! : "";
+    const rawToken = match[0];
 
-    if (mentionStart > lastIndex) {
-      nodes.push(text.slice(lastIndex, mentionStart));
+    if (rawToken.startsWith("@")) {
+      if (prevChar && /[A-Za-z0-9_@]/.test(prevChar)) {
+        continue;
+      }
+
+      if (tokenStart > lastIndex) {
+        nodes.push(text.slice(lastIndex, tokenStart));
+      }
+
+      nodes.push(
+        <span key={`${keyPrefix}-m-${idx++}`} className="font-medium text-[#18181A]">
+          {rawToken}
+        </span>,
+      );
+
+      lastIndex = tokenStart + rawToken.length;
+      continue;
+    }
+
+    if (!ctx.onJumpChannel || (prevChar && /[A-Za-z0-9_#/]/.test(prevChar))) {
+      continue;
+    }
+
+    const resolved = resolveChannelMatch(text.slice(tokenStart + 1), ctx.channelByName);
+    if (!resolved) {
+      continue;
+    }
+
+    const channelToken = text.slice(tokenStart, tokenStart + 1 + resolved.slug.length);
+    if (tokenStart > lastIndex) {
+      nodes.push(text.slice(lastIndex, tokenStart));
     }
 
     nodes.push(
-      <span
-        key={`${keyPrefix}-m-${idx++}`}
-        className="inline-block px-1.5 py-0 rounded-[6px] bg-[#F1F3F6] text-[#1E2024] font-mono font-semibold text-[12px] align-baseline"
-      >
-        {mention}
-      </span>,
+      renderChannelJumpButton(
+        `${keyPrefix}-ch-${idx++}`,
+        channelToken,
+        resolved.channel,
+        ctx.onJumpChannel,
+      ),
     );
 
-    lastIndex = mentionStart + mention.length;
+    lastIndex = tokenStart + channelToken.length;
+    tokenRegex.lastIndex = lastIndex;
   }
 
   if (lastIndex < text.length) {
@@ -72,7 +168,11 @@ function renderInlineMentions(text: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
-function renderBoldAndMentions(text: string, keyPrefix: string): ReactNode[] {
+function renderBoldAndMentions(
+  text: string,
+  keyPrefix: string,
+  ctx: InlineRenderContext,
+): ReactNode[] {
   const nodes: ReactNode[] = [];
   const boldRegex = /\*\*([^*]+)\*\*/g;
   let lastIndex = 0;
@@ -82,25 +182,29 @@ function renderBoldAndMentions(text: string, keyPrefix: string): ReactNode[] {
   while ((match = boldRegex.exec(text)) !== null) {
     if (match.index > lastIndex) {
       nodes.push(
-        ...renderInlineMentions(text.slice(lastIndex, match.index), `${keyPrefix}-bm-${idx}`),
+        ...renderInlineMentions(text.slice(lastIndex, match.index), `${keyPrefix}-bm-${idx}`, ctx),
       );
     }
     nodes.push(
-      <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold text-[#1E2024]">
-        {renderInlineMentions(match[1] ?? "", `${keyPrefix}-bi-${idx}`)}
+      <strong key={`${keyPrefix}-b-${idx++}`} className="font-medium text-[#18181A]">
+        {renderInlineMentions(match[1] ?? "", `${keyPrefix}-bi-${idx}`, ctx)}
       </strong>,
     );
     lastIndex = match.index + match[0].length;
   }
 
   if (lastIndex < text.length) {
-    nodes.push(...renderInlineMentions(text.slice(lastIndex), `${keyPrefix}-btail`));
+    nodes.push(...renderInlineMentions(text.slice(lastIndex), `${keyPrefix}-btail`, ctx));
   }
 
   return nodes;
 }
 
-function renderInlineRich(text: string, keyPrefix: string): ReactNode[] {
+function renderInlineRich(
+  text: string,
+  keyPrefix: string,
+  ctx: InlineRenderContext,
+): ReactNode[] {
   const nodes: ReactNode[] = [];
   const inlineCodeRegex = /`([^`\n]+)`/g;
   let lastIndex = 0;
@@ -110,22 +214,38 @@ function renderInlineRich(text: string, keyPrefix: string): ReactNode[] {
   while ((match = inlineCodeRegex.exec(text)) !== null) {
     if (match.index > lastIndex) {
       nodes.push(
-        ...renderBoldAndMentions(text.slice(lastIndex, match.index), `${keyPrefix}-t-${idx}`),
+        ...renderBoldAndMentions(text.slice(lastIndex, match.index), `${keyPrefix}-t-${idx}`, ctx),
       );
     }
-    nodes.push(
-      <code
-        key={`${keyPrefix}-c-${idx++}`}
-        className="font-mono text-[11.5px] px-1.5 py-0.5 rounded-[6px] bg-[#FFFFFF] border border-[#ECEEF2] text-[#1E2024]"
-      >
-        {match[1]}
-      </code>,
-    );
+    const codeText = match[1]!;
+    const codeChannelMatch = /^#([a-z0-9_\u4e00-\u9fa5][a-z0-9_\u4e00-\u9fa5-]*)$/i.exec(codeText);
+    const codeSlug = codeChannelMatch?.[1];
+    const matchedChannel =
+      codeSlug && !/^\d+$/.test(codeSlug) && ctx.onJumpChannel
+        ? ctx.channelByName.get(codeSlug.toLowerCase())
+        : undefined;
+
+    if (matchedChannel && ctx.onJumpChannel) {
+      nodes.push(
+        renderChannelJumpButton(
+          `${keyPrefix}-chc-${idx++}`,
+          codeText,
+          matchedChannel,
+          ctx.onJumpChannel,
+        ),
+      );
+    } else {
+      nodes.push(
+        <code key={`${keyPrefix}-c-${idx++}`} className="font-mono text-[13.4px] text-[#18181A]">
+          {codeText}
+        </code>,
+      );
+    }
     lastIndex = match.index + match[0].length;
   }
 
   if (lastIndex < text.length) {
-    nodes.push(...renderBoldAndMentions(text.slice(lastIndex), `${keyPrefix}-tail`));
+    nodes.push(...renderBoldAndMentions(text.slice(lastIndex), `${keyPrefix}-tail`, ctx));
   }
 
   return nodes;
@@ -149,7 +269,11 @@ function parseTableCells(line: string): string[] {
     .map((c) => c.trim());
 }
 
-function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
+function renderStructuredTextBlocks(
+  raw: string,
+  segIdx: number,
+  ctx: InlineRenderContext,
+): ReactNode[] {
   const lines = raw.split("\n");
   const blocks: ReactNode[] = [];
   let i = 0;
@@ -165,7 +289,7 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
     }
 
     if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
-      blocks.push(<hr key={`hr-${segIdx}-${keySeq++}`} className="border-t border-[#ECEEF2] my-2" />);
+      blocks.push(<hr key={`hr-${segIdx}-${keySeq++}`} className="border-t border-[#EAEAEF] my-2" />);
       i++;
       continue;
     }
@@ -175,13 +299,13 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       const level = headingMatch[1]!.length;
       const sizeCls =
         level === 1
-          ? "text-[14.5px] font-semibold"
+          ? "text-[15.5px] font-medium"
           : level === 2
-            ? "text-[13.5px] font-semibold"
-            : "text-[13px] font-semibold";
+            ? "text-[14.8px] font-medium"
+            : "text-[14px] font-medium";
       blocks.push(
-        <div key={`h-${segIdx}-${keySeq++}`} className={`${sizeCls} text-[#1E2024] pt-1`}>
-          {renderInlineRich(headingMatch[2]!, `h-${segIdx}-${keySeq}`)}
+        <div key={`h-${segIdx}-${keySeq++}`} className={`${sizeCls} text-[#18181A] pt-1`}>
+          {renderInlineRich(headingMatch[2]!, `h-${segIdx}-${keySeq}`, ctx)}
         </div>,
       );
       i++;
@@ -198,23 +322,29 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       }
       const tableKey = `tbl-${segIdx}-${keySeq++}`;
       blocks.push(
-        <div key={tableKey} className="overflow-x-auto rounded-[10px] border border-[#ECEEF2] my-1.5">
-          <table className="w-full border-collapse text-left text-[12px]">
-            <thead className="bg-[#F7F8FA] border-b border-[#ECEEF2]">
+        <div key={tableKey} className="overflow-x-auto my-2">
+          <table className="w-full border-collapse text-left text-[13.5px] leading-[1.55] tabular-nums">
+            <thead>
               <tr>
                 {headers.map((h, hIdx) => (
-                  <th key={hIdx} className="px-2.5 py-1.5 font-medium text-[#1E2024]">
-                    {renderInlineRich(h, `${tableKey}-th-${hIdx}`)}
+                  <th
+                    key={hIdx}
+                    className="py-[5px] pr-3 last:pr-0 font-normal text-[12.5px] text-[#8E8E96] border-b border-[#D4D4DC]"
+                  >
+                    {renderInlineRich(h, `${tableKey}-th-${hIdx}`, ctx)}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#ECEEF2]">
+            <tbody>
               {rows.map((row, rIdx) => (
-                <tr key={rIdx} className="bg-[#FFFFFF]">
+                <tr key={rIdx}>
                   {headers.map((_, cIdx) => (
-                    <td key={cIdx} className="px-2.5 py-1.5 text-[#4A4F59] align-top">
-                      {renderInlineRich(row[cIdx] ?? "", `${tableKey}-td-${rIdx}-${cIdx}`)}
+                    <td
+                      key={cIdx}
+                      className="py-[5px] pr-3 last:pr-0 text-[#18181A] border-b border-[#EAEAEF] align-top"
+                    >
+                      {renderInlineRich(row[cIdx] ?? "", `${tableKey}-td-${rIdx}-${cIdx}`, ctx)}
                     </td>
                   ))}
                 </tr>
@@ -236,10 +366,10 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       blocks.push(
         <blockquote
           key={qKey}
-          className="pl-3 border-l-2 border-[#DDE1E8] text-[#4A4F59] text-[13px] space-y-1 my-1"
+          className="pl-3 border-l border-[#D4D4DC] text-[#52525B] space-y-1 my-1.5"
         >
           {quoteLines.map((ql, qIdx) => (
-            <div key={qIdx}>{renderInlineRich(ql, `${qKey}-${qIdx}`)}</div>
+            <div key={qIdx}>{renderInlineRich(ql, `${qKey}-${qIdx}`, ctx)}</div>
           ))}
         </blockquote>,
       );
@@ -254,9 +384,9 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       }
       const ulKey = `ul-${segIdx}-${keySeq++}`;
       blocks.push(
-        <ul key={ulKey} className="list-disc pl-5 space-y-1 my-0.5">
+        <ul key={ulKey} className="list-none space-y-1 my-1.5">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInlineRich(item, `${ulKey}-${idx}`)}</li>
+            <li key={idx}>· {renderInlineRich(item, `${ulKey}-${idx}`, ctx)}</li>
           ))}
         </ul>,
       );
@@ -271,9 +401,11 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
       }
       const olKey = `ol-${segIdx}-${keySeq++}`;
       blocks.push(
-        <ol key={olKey} className="list-decimal pl-5 space-y-1 my-0.5">
+        <ol key={olKey} className="list-none space-y-1 my-1.5">
           {items.map((item, idx) => (
-            <li key={idx}>{renderInlineRich(item, `${olKey}-${idx}`)}</li>
+            <li key={idx}>
+              {idx + 1}. {renderInlineRich(item, `${olKey}-${idx}`, ctx)}
+            </li>
           ))}
         </ol>,
       );
@@ -293,7 +425,7 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
     const pKey = `p-${segIdx}-${keySeq++}`;
     blocks.push(
       <p key={pKey} className="whitespace-pre-wrap m-0">
-        {renderInlineRich(paraLines.join("\n"), pKey)}
+        {renderInlineRich(paraLines.join("\n"), pKey, ctx)}
       </p>,
     );
   }
@@ -301,7 +433,7 @@ function renderStructuredTextBlocks(raw: string, segIdx: number): ReactNode[] {
   return blocks;
 }
 
-function CodeBlockCard({ lang, content }: { lang?: string; content: string }) {
+function CodeBlockLines({ content }: { lang?: string; content: string }) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -315,38 +447,56 @@ function CodeBlockCard({ lang, content }: { lang?: string; content: string }) {
   };
 
   return (
-    <div className="rounded-[12px] bg-[#FFFFFF] border border-[#ECEEF2] overflow-hidden my-1.5">
-      <div className="px-3 py-1.5 border-b border-[#ECEEF2] bg-[#F7F8FA] flex items-center justify-between text-[11px] font-mono text-[#7C828D]">
-        <span>{lang || "code"}</span>
-        <button
-          type="button"
-          onClick={() => void handleCopy()}
-          className="text-[#7C828D] hover:text-[#1E2024] transition cursor-pointer"
-        >
-          {copied ? "已复制" : "复制"}
-        </button>
-      </div>
-      <pre className="p-3 overflow-x-auto font-mono text-[12px] leading-relaxed text-[#1E2024] m-0">
+    <div className="group/code relative my-2.5 pl-3 border-l border-[#D4D4DC]">
+      <button
+        type="button"
+        onClick={() => void handleCopy()}
+        className="opacity-0 group-hover/code:opacity-100 focus:opacity-100 absolute right-0 top-0 bg-[#FFFFFF]/90 pl-2 text-[11.5px] text-[#8E8E96] hover:text-[#18181A] transition cursor-pointer"
+      >
+        {copied ? "已复制" : "复制"}
+      </button>
+      <pre className="overflow-x-auto no-scrollbar font-mono text-[12px] leading-[1.65] text-[#52525B] m-0">
         <code>{content}</code>
       </pre>
     </div>
   );
 }
 
-export function MessageContent({ content }: { content: string }) {
+export function MessageContent({ content, channels, onJumpChannel }: MessageContentProps) {
+  const channelByName = useMemo(() => {
+    const map = new Map<string, ChannelRecord>();
+    if (!channels) return map;
+    for (const ch of channels) {
+      const normalized = ch.name.trim().replace(/^#+/, "").toLowerCase();
+      if (normalized) {
+        map.set(normalized, ch);
+      }
+    }
+    return map;
+  }, [channels]);
+
+  const inlineCtx = useMemo<InlineRenderContext>(
+    () => ({ channelByName, onJumpChannel }),
+    [channelByName, onJumpChannel],
+  );
+
   const segments = splitCodeBlocks(content);
 
   return (
-    <div className="mt-1 space-y-2 text-[13.5px] leading-[1.66] text-[#4A4F59] break-words">
+    <div className="space-y-1.5 text-[15.2px] leading-[1.84] font-light text-[#18181A] break-words">
       {segments.map((seg, i) => {
         if (seg.kind === "codeblock") {
-          return <CodeBlockCard key={i} lang={seg.lang} content={seg.content} />;
+          return <CodeBlockLines key={i} lang={seg.lang} content={seg.content} />;
         }
 
         const trimmed = seg.content.replace(/^\n+|\n+$/g, "");
         if (!trimmed) return null;
 
-        return <div key={i} className="space-y-1.5">{renderStructuredTextBlocks(trimmed, i)}</div>;
+        return (
+          <div key={i} className="space-y-1.5">
+            {renderStructuredTextBlocks(trimmed, i, inlineCtx)}
+          </div>
+        );
       })}
     </div>
   );
